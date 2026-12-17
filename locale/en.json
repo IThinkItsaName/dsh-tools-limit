@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Toolbox",
+    "description": "Manage tools as resident, on-demand, or disabled per preset and session, review call statistics and rule suggestions, and control managed MCP servers. Set defaults on this page and override them in the Toolbox tab."
+  }
+}

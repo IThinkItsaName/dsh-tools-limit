@@ -1,0 +1,6 @@
+# dsh-tools-limit bundle patch —— 把本插件作为一行插入 dsh profile。
+- insert:
+    - id: dsh-tools-limit
+      name: dsh-tools-limit
+      config:
+        enabled: true

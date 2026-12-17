@@ -1,0 +1,32 @@
+# dsh-tools-limit
+
+在 DeepSeek Harness 中按预设和会话管理工具。界面名称为「Toolbox」。
+
+工具可以设为常驻、按需加载或禁用。插件也能管理 MCP 服务器的工具和默认状态。
+
+## 安装
+
+支持 DSH 0.2.2 至 0.3.x，Node 22 或更高版本。
+
+```sh
+dsh plugin --profile <profile> add github:IThinkItsaName/dsh-tools-limit
+```
+
+安装或更新后，完整重启一次 DSH。
+
+## 使用
+
+- **设置 → 插件 → Toolbox**：全局默认、预设、规则、MCP 和调用统计。
+- **会话顶部「工具管理」**：当前会话的工具设置。
+
+加载立即生效。移除默认等下一次成功压缩。完整说明见 [docs/details.md](docs/details.md)。
+
+## 测试
+
+```sh
+node tests/run.mjs
+```
+
+## License
+
+MIT，见 [LICENSE](LICENSE)。

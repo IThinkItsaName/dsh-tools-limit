@@ -17,7 +17,7 @@
   - 数据页不再显示 `recount.scope`（页面按钮始终全量重算）；API 仍接受 `scope`。
   - 矩阵为草稿模型：`保存预设` 才写入 `/settings`；`还原为默认`（图标）写 `null` 删除该预设的单工具覆盖；`重置该预设` 批量写 `null`。设置只影响之后新建的会话。
   - 极简（`minimal`）、`ptc`、`chat` 不出现在预设下拉；标题下方只提示它们不参与工具管理。
-  - 矩阵只列出当前预设作用域内可见、且属于本预设（或不属于任何预设）的工具，并逐行标注「预设内 / 预设外」：预设内工具默认常驻，预设外工具跟随全局「预设外工具默认」（全新安装为按需）；官方 Timeline（`@deepseek-ai/dsh-timeline`）的 5 个工具默认常驻，不受该默认影响。某个工具只要在其它预设的声明里出现，就不计入本预设的可见列表。
+  - 矩阵只列出当前预设作用域内可见、且属于本预设（或不属于任何预设）的工具，并逐行标注「预设内 / 预设外」：预设内工具默认常驻（`standard` 的 `plugin_manager` 默认按需），预设外工具跟随全局「预设外工具默认」（全新安装为按需）；官方 Timeline（`@deepseek-ai/dsh-timeline`）的 5 个工具默认常驻，不受该默认影响。某个工具只要在其它预设的声明里出现，就不计入本预设的可见列表。
   - 工具描述默认隐藏，列表保持紧凑；点击工具名称可展开/收起完整描述。默认按名称排序，工具栏提供排序（名称 / 来源 / 调用次数 / 已修改优先）。选择「来源」时按插件/Bundle 做二级分栏：DSH 官方稳定工具合并为「DSH 官方」一组；官方实验性插件按各自的 Bundle 合并组件包（组头为「DSH 实验性 · <插件标题>」，没有标题时回退 Bundle 包名；无法关联 Bundle 时回退来源包名）；第三方按已安装的 profile Bundle 分组（标题同样优先取本地化插件标题，缺省回退 Bundle 包名）；MCP 按 server 分组，未知来源排在最后。每组以带底色表头与左侧色条的次级卡片呈现，工具行缩进在卡片内，组头可收起/展开，并提供「统一设置」三态控件，把本组当前筛选出的可编辑工具统一设为常驻 / 按需 / 禁用（进入草稿）。组内状态一致时对应按钮选中，不一致时三个按钮都不选中。
 - **会话页**（会话顶部「工具管理」标签，`conversation.view` 槽，id `toolbox`，order 50）：
   - 这是整页视图：显示时会隐藏聊天输入区（composer）与会话列宽的左右拖拽柄（`[data-width-handle]`），切回其它标签后恢复。页面内容列最宽 920 px 并居中（与设置卡一致），滚动与页面背景仍由整页容器承担。
@@ -34,13 +34,15 @@
   - `重置为预设` 弹窗里的「立即应用移除」仍需确认并提示可能整段重读。
   - 规则只生成建议，可在建议区「应用」或「忽略」（忽略只存在于当前页面会话，不落盘）。
 
-## 默认行为：预设内常驻、预设外按需（官方 Timeline 工具默认常驻）
+## 默认行为：预设内常驻（standard 的 plugin_manager 默认按需）、预设外按需（官方 Timeline 工具默认常驻）
 
 DSH 的每个默认预设（`standard`、`cordis` 等）由自己的插件清单构成（见安装包 `@deepseek-ai/dsh-web-app/presets/*.patch.yml`）。这些插件在该预设的作用域里注册的工具算「预设内」；从全局层继承的工具算「预设外」，例如 profile 里的全局插件（worklog、relay、blender、workspace dependencies 等）与本插件的 `tools_manager`。`@deepseek-ai/dsh-timeline` 的 5 个工具也在全局层，但由一条内置规则默认常驻。
 
-**预设声明的工具边界**（state v10 起）：插件从所有已声明的预设（包含未管理的特殊预设）收集各自作用域自有的工具名。对某个受管预设 P，任何「在其它预设中自有、但不在 P 的自有工具中」的名字都会从 P 的目录、`tools_manager` 的 search / list / load 和设置矩阵里移除；即使它因继承层注册而对 P 可见，也会主动 deny（包括 `guidance` 工具）。不属于任何预设的全局工具（profile 插件、Timeline、MCP、`tools_manager`）仍按原有「预设外」规则处理。判断以预设声明及其实际装配结果为准，不按工具名猜测：当前 DSH 0.3.0-rc.2 的 `standard` 与 `cordis` 声明文件都列出 `tool-plugin-manager`，因此 `plugin_manager` 仍在两者中可用；只在 `cordis` 启用并声明的 `plugin_market` 不会出现在 `standard` 的矩阵里。新会话创建时立即应用这条边界；已有会话中原本可见的**既有工具**被判为其它预设专属，仍按缓存规则等下一次成功压缩后移除。空白会话在首轮前切换预设时，会重新快照新预设的默认值并立即重算。
+**standard 的 `plugin_manager` 例外**：DSH 官方把 `standard` 作为默认的通用编码预设；`cordis`（Creator）在共享的编码 Agent 描述句之后增加 “You help the user customize DeepSeek Harness itself.”，面向 DSH 自身定制（官方 `@deepseek-ai/dsh-web-app` README 的“按会话的 agent 设置”与“创造模式角色设定”）。两者在 profile 可编辑时都会启用 `plugin_manager`。因此 Toolbox 内置一条**代码级默认**：`standard` 的 `plugin_manager` 默认按需，`cordis` 仍默认常驻；显式预设/会话覆盖优先，没有显式覆盖的已有 `standard` 会话也按此默认（工具仍在最新请求头时按缓存规则等待成功压缩）。这条默认不写入 `state`，`/overview.presetToolDefaults` 暴露给设置页计算“还原为默认”的基线。
 
-- 全新状态（state v12）：`dynamic.default = true`、`defaults.unlisted = "on-demand"`、`defaults.allowModelState = false`、`defaults.loadLimit = 5`、`presets = {}`、`dynamic.presets = {}`、`sources = {}`、`mcp.servers = {}`。新会话里，**预设内工具默认常驻**；**预设外工具默认按需**（动态模式开时才生效）；**官方 Timeline 工具默认常驻**，不受 `defaults.unlisted` 影响。带 `guidance` 的工具与 `tools_manager` 仍固定常驻，不受这些默认影响。每个会话还会维护 `knownTools`（当前仍存在、已处理过的工具名），用来识别之后新出现或重新出现的工具。
+**预设声明的工具边界**（state v10 起）：插件从所有已声明的预设（包含未管理的特殊预设）收集各自作用域自有的工具名。对某个受管预设 P，任何「在其它预设中自有、但不在 P 的自有工具中」的名字都会从 P 的目录、`tools_manager` 的 search / list / load 和设置矩阵里移除；即使它因继承层注册而对 P 可见，也会主动 deny（包括 `guidance` 工具）。不属于任何预设的全局工具（profile 插件、Timeline、MCP、`tools_manager`）仍按原有「预设外」规则处理。判断以预设声明及其实际装配结果为准，不按工具名猜测：当前 DSH 0.3.0-rc.4 的 `standard` 与 `cordis` 声明文件都列出 `tool-plugin-manager`，因此 `plugin_manager` 仍在两者中可用（`standard` 默认按需、`cordis` 默认常驻）。只在 `cordis` 启用并声明的 `plugin_market` 不会出现在 `standard` 的矩阵里。新会话创建时立即应用这条边界；已有会话中原本可见的**既有工具**被判为其它预设专属，仍按缓存规则等下一次成功压缩后移除。空白会话在首轮前切换预设时，会重新快照新预设的默认值并立即重算。
+
+- 全新状态（state v12）：`dynamic.default = true`、`defaults.unlisted = "on-demand"`、`defaults.allowModelState = false`、`defaults.loadLimit = 5`、`presets = {}`、`dynamic.presets = {}`、`sources = {}`、`mcp.servers = {}`。新会话里，**预设内工具默认常驻**（`standard` 的 `plugin_manager` 默认按需）；**预设外工具默认按需**（动态模式开时才生效）；**官方 Timeline 工具默认常驻**，不受 `defaults.unlisted` 影响。带 `guidance` 的工具与 `tools_manager` 仍固定常驻，不受这些默认影响。每个会话还会维护 `knownTools`（当前仍存在、已处理过的工具名），用来识别之后新出现或重新出现的工具。
 - 官方 Timeline 工具指 `timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply`（与 `@deepseek-ai/dsh-timeline` 0.3.x 一致）。它们在插件启用期间会周期性地注入计划、提醒和讨论信息，因此默认常驻使这些消息始终有对应的工具可用。显式的预设或会话覆盖仍然优先，可把它们改为 `on-demand` / `off`。
 - 这条时间线默认是**代码级内置规则**，不是可快照的设置：没有显式覆盖的会话（包括已有会话）都会直接按常驻生效，无需「重置为预设」。其它设置（预设覆盖、`defaults.unlisted`、动态模式）仍按会话快照，只影响之后新建的会话；想套用那些新默认，在会话页点「重置为预设」。重置自身仍遵守缓存规则：移除等成功压缩。
 - v4 → v5：删除 `minimal` / `ptc` / `chat` 的预设与动态覆盖；其它预设、统计、规则与 recount 设置保留。v5 → v6：`dynamic.default` 设为 `true`、`defaults.unlisted` 设为 `"on-demand"`；已有会话的 `snapshot` 保持不变。v6 → v7：从预设覆盖里删除仅重复新 Timeline 默认的 `resident` 条目（新增内置规则后它们不再需要），保留 `on-demand` / `off`；会话覆盖、`loaded` 与快照不改。v7 → v8：移除逐工具的 `unloadOnCompact` 选项，预设、会话与快照里的旧对象策略统一转为状态字符串；已加载的 on-demand 工具固定在下一次成功压缩后卸载。v8 → v9：新增 `rules.turnN` 与每会话 `turnCount`。v9 → v10：新增学习到的工具来源映射 `sources`；只做增量补齐。v10 → v11：新增每会话 `knownTools`；受管 v10 会话先置为空集，使下一次 apply 按当时的最新请求头重新核对（仍在请求头中的工具等成功压缩，不在其中的按目标策略应用；之后的工具状态仍按现行两层对比判断）。v11 → v12：新增 `defaults.loadLimit = 5`、顶层 `mcp.servers` 与每会话 `mcp` / 可选 `loadLimit`；已有会话的 `mcp` 一律置空（不回填服务器默认、不自动加载），旧工具策略、快照和统计保持不变。
@@ -224,7 +226,7 @@ Toolbox 不接管 MCP 连接。官方 `mcpManager` 仍拥有服务器 entry、�
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/plugins/dsh-tools-limit/state.json?session=` | 会话视图（工具目录含 `inContext`/`pendingHide`/`pendingLoad`/`pendingNextRemove`/`protected`/`native`/`residentByDefault`/`source`/`official`/`experimental`/`bundle`、`allowModelState`、`pendingRemovals`/`pendingLoads`/`pendingNextRemovals`、`managed`、`loadLimit`、`loadLimitOverride`、`mcpServers`、`mcpPauseSupported`、统计、建议、规则） |
-| GET | `/plugins/dsh-tools-limit/overview` | 设置页数据：预设/默认（含 `loadLimit`）/规则/recount、`availablePresets`（来自 `agentPresets.list()`，已过滤特殊预设）、`excludedPresets`、`presetTools`（每个可管理预设的预设内工具名）、`presetVisible`（每个预设作用域可见、且不是其它预设专属的工具名）、工具全集、`mcpServers`（官方管理器当前服务器 + Toolbox 策略 + 已知工具）、`mcpManagerAvailable`、`mcpPauseSupported`、统计 |
+| GET | `/plugins/dsh-tools-limit/overview` | 设置页数据：预设/默认（含 `loadLimit`）/规则/recount、`availablePresets`（来自 `agentPresets.list()`，已过滤特殊预设）、`excludedPresets`、`presetTools`（每个可管理预设的预设内工具名）、`presetVisible`（每个预设作用域可见、且不是其它预设专属的工具名）、`presetToolDefaults`（按预设声明的内置默认工具状态，例如 `standard.plugin_manager = "on-demand"`）、工具全集、`mcpServers`（官方管理器当前服务器 + Toolbox 策略 + 已知工具）、`mcpManagerAvailable`、`mcpPauseSupported`、统计 |
 | POST | `/plugins/dsh-tools-limit/apply` | `{ session, tools, immediate? }`；`{ session, undo: [name] }` 撤销待生效修改；`{ session, mode: "follow", immediate? }` 重置为预设；特殊预设会话为 no-op |
 | POST | `/plugins/dsh-tools-limit/model-state` | `{ session, allowModelState: boolean }`：切换该会话是否允许模型通过 `tools_manager set` 修改未禁用工具的状态，以及是否允许 `unload servers`；特殊预设会话拒绝 |
 | POST | `/plugins/dsh-tools-limit/dynamic` | `{ session, dynamic: boolean }`：切换该会话快照里的动态模式；关→开按进入动态模式对齐，不修改其它策略；Toolbox 停用或特殊预设会话拒绝 |

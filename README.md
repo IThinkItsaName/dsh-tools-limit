@@ -4,6 +4,8 @@
 
 工具可以设为常驻、按需加载或禁用。插件也能管理 MCP 服务器的工具和默认状态。
 
+默认策略：预设内工具常驻；`standard` 的 `plugin_manager` 默认按需（DSH 官方把 `cordis`/Creator 作为 DSH 定制预设、`standard` 作为通用编码预设），预设外工具跟随全局默认，官方 Timeline 工具默认常驻；显式预设/会话覆盖优先。细节见 [docs/details.md](docs/details.md)。
+
 ## 安装
 
 支持 DSH 0.2.2 至 0.3.x，Node 22 或更高版本。

@@ -274,6 +274,17 @@ const timelineData = {
   presetVisible: { standard: ['timeline_tree'] },
   stats: { totals: {}, days: {} },
 }
+const pluginManagerData = {
+  ...rawData,
+  presets: {},
+  presetTools: { standard: ['plugin_manager'], cordis: ['plugin_manager'] },
+  presetVisible: { standard: ['plugin_manager'], cordis: ['plugin_manager'] },
+  presetToolDefaults: { standard: { plugin_manager: 'on-demand' } },
+  tools: [
+    { name: 'plugin_manager', description: 'Manage plugins.', guidance: false, protected: false },
+  ],
+  stats: { totals: {}, days: {} },
+}
 const error = new Error('network down')
 
 const sessionData = {
@@ -560,7 +571,7 @@ test('settings policy: bundle groups merge components and use plugin titles', Se
 test('settings policy: native tools stay resident, outside tools follow on-demand', SettingsCard, cardProps, {
   SettingsCard: [onDemandData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['standard', {}, '', false, false, null, 'name', {}],
-}, ['预设内', '预设外', '预设内工具与官方时间线工具默认常驻；预设外工具使用全局默认（按需）；固定工具（guidance / 受保护）始终常驻；只属于其它预设的工具不列入本预设。'],
+}, ['预设内', '预设外', '预设内工具与官方时间线工具默认常驻（standard 的 plugin_manager 默认按需）；预设外工具使用全局默认（按需）；固定工具（guidance / 受保护）始终常驻；只属于其它预设的工具不列入本预设。'],
 ['pwsh', '[restore-disabled]', '●常驻', 'web_fetch', '[restore-disabled]', '○常驻', '●按需', 'web_search', '[restore-disabled]', '○常驻', '●按需'])
 
 test('settings policy: restore icon is gray only when at default', SettingsCard, cardProps, {
@@ -579,6 +590,16 @@ test('settings policy: official timeline tools default resident', SettingsCard, 
 }, ['timeline_tree', '预设外', '官方时间线工具', '[restore-disabled]'],
 ['timeline_tree', '预设外', '默认', '[restore-disabled]', '●常驻', '○按需', '○禁用'],
 ['压缩后卸载'])
+
+test('settings policy: standard defaults plugin_manager to on-demand', SettingsCard, cardProps, {
+  SettingsCard: [pluginManagerData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['standard', {}, '', false, false, null, 'name', {}],
+}, ['预设内', 'plugin_manager'], ['plugin_manager', '●按需'])
+
+test('settings policy: cordis keeps plugin_manager resident', SettingsCard, cardProps, {
+  SettingsCard: [pluginManagerData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
+}, ['预设内', 'plugin_manager'], ['plugin_manager', '●常驻'], ['●按需'])
 
 test('settings rules tab', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'rules', null, null, false, false],

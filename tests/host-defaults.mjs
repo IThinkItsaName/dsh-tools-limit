@@ -45,8 +45,8 @@ const presetNatives = {
   cordis: new Set(['read', 'pwsh']),
 }
 
-function makeWorld (stateFile, initialAgents = []) {
-  const defs = new Map(BASE_DEFS.map(def => [def.name, def]))
+function makeWorld (stateFile, initialAgents = [], options = {}) {
+  const defs = new Map([...BASE_DEFS, ...(options.defs ?? [])].map(def => [def.name, def]))
   const agents = new Map()
   const routes = new Map()
   const handlers = {}
@@ -58,7 +58,10 @@ function makeWorld (stateFile, initialAgents = []) {
     const id = preset ?? ''
     let scope = presetScopes.get(id)
     if (scope === undefined) {
-      scope = { __preset: id, __native: presetNatives[id] ?? new Set() }
+      scope = {
+        __preset: id,
+        __native: new Set([...(presetNatives[id] ?? []), ...(options.presetNatives?.[id] ?? [])]),
+      }
       presetScopes.set(id, scope)
     }
     return scope
@@ -207,6 +210,72 @@ function makeWorld (stateFile, initialAgents = []) {
   check('fresh state persists version 12 with the MCP defaults', state.version === 12 && state.dynamic?.default === true && state.defaults?.unlisted === 'on-demand' && state.defaults?.allowModelState === false && state.defaults?.loadLimit === 5 && state.mcp?.servers !== null && typeof state.mcp?.servers === 'object' && state.sources !== null && typeof state.sources === 'object', JSON.stringify({ version: state.version, dynamic: state.dynamic, defaults: state.defaults, mcp: state.mcp, sources: state.sources }))
   check('fresh rules disable the turn trigger and sessions start at zero turns', state.rules?.n === 3 && state.rules?.turnN === 0 && state.sessions?.S1?.turnCount === 0, JSON.stringify({ rules: state.rules, session: state.sessions?.S1 }))
   check('fresh session snapshot captures dynamic and outside default', state.sessions?.S1?.snapshot?.dynamic === true && JSON.stringify(state.sessions?.S1?.snapshot?.policy ?? {}) === '{}' && state.sessions?.S1?.snapshot?.unlisted === 'on-demand', JSON.stringify(state.sessions?.S1?.snapshot))
+}
+
+// A2. Built-in standard-specific default: plugin_manager is on-demand in
+// standard and resident in cordis; explicit preset overrides still win.
+{
+  const stateFile = scratch('ts-defaults-plugin-manager.json')
+  rmSync(stateFile, { force: true })
+  const world = makeWorld(stateFile, [], {
+    defs: [{ name: 'plugin_manager', description: 'Manage plugins.' }],
+    presetNatives: { standard: ['plugin_manager'], cordis: ['plugin_manager'] },
+  })
+  mod.apply(world.ctx, { stateFile })
+
+  const overview = (await world.invoke('/plugins/dsh-tools-limit/overview')).body
+  check(
+    'overview exposes the built-in standard plugin_manager default only',
+    overview.presetToolDefaults?.standard?.plugin_manager === 'on-demand' &&
+      overview.presetToolDefaults?.cordis === undefined,
+    JSON.stringify(overview.presetToolDefaults),
+  )
+
+  world.createAgent('PM_STD', 'standard')
+  world.created('PM_STD')
+  const standardView = await world.view('PM_STD')
+  check(
+    'standard defaults plugin_manager to on-demand over the native fallback',
+    world.toolOf(standardView, 'plugin_manager')?.native === true &&
+      world.toolOf(standardView, 'plugin_manager')?.state === 'on-demand' &&
+      world.denyOf('PM_STD').includes('plugin_manager'),
+    JSON.stringify({
+      tool: world.toolOf(standardView, 'plugin_manager'),
+      deny: world.denyOf('PM_STD'),
+    }),
+  )
+
+  world.createAgent('PM_CORDIS', 'cordis')
+  world.created('PM_CORDIS')
+  const cordisView = await world.view('PM_CORDIS')
+  check(
+    'cordis/Creator keeps native plugin_manager resident by default',
+    world.toolOf(cordisView, 'plugin_manager')?.native === true &&
+      world.toolOf(cordisView, 'plugin_manager')?.state === 'resident' &&
+      !world.denyOf('PM_CORDIS').includes('plugin_manager'),
+    JSON.stringify({
+      tool: world.toolOf(cordisView, 'plugin_manager'),
+      deny: world.denyOf('PM_CORDIS'),
+    }),
+  )
+
+  await world.invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { preset: 'standard', tools: { plugin_manager: 'resident' } },
+  })
+  world.createAgent('PM_STD_OVERRIDE', 'standard')
+  world.created('PM_STD_OVERRIDE')
+  const overrideView = await world.view('PM_STD_OVERRIDE')
+  check(
+    'an explicit standard preset override still beats the built-in default',
+    world.toolOf(overrideView, 'plugin_manager')?.native === true &&
+      world.toolOf(overrideView, 'plugin_manager')?.state === 'resident' &&
+      !world.denyOf('PM_STD_OVERRIDE').includes('plugin_manager'),
+    JSON.stringify({
+      tool: world.toolOf(overrideView, 'plugin_manager'),
+      deny: world.denyOf('PM_STD_OVERRIDE'),
+    }),
+  )
 }
 
 // ---------------------------------------------------------------------------

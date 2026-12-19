@@ -602,7 +602,15 @@ test('settings data tab', SettingsCard, cardProps, {
 
 test('settings enable modal', SettingsCard, cardProps, {
   SettingsCard: [enabledData, false, null, 'overview', null, 'enable', false, false],
-}, ['启用工具管理？', '立即应用到现有会话', '启用', '取消'])
+}, [
+  '启用工具管理？',
+  '不在最新请求头中的工具会立即隐藏',
+  '仍在请求头中的工具移除将在各自下次成功压缩后生效',
+  '目标为禁用的工具在等待期间即不可调用',
+  '立即应用到现有会话',
+  '启用',
+  '取消',
+], null, ['新的限制将在各自下次压缩成功后生效'])
 
 test('settings disable modal', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'overview', null, 'disable', false, false],
@@ -619,7 +627,7 @@ test('settings error state', SettingsCard, cardProps, {
 /* ----------------------------------------------------- session view */
 test('session managed view with pending/suggestions/fixed', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [sessionData, false, null, '', 'all', false, true, {}, false, null, null, false, 'name', {}],
-}, ['工具管理', '预设 cordis', '动态模式 开', '已对话 4 轮', '待压缩后移除', '仍在模型上下文里', '建议', '固定 2 个', '预设内', '预设外', '撤销'],
+}, ['工具管理', '预设 cordis', '动态模式 开', '动态模式 | [on]', '已对话 4 轮', '待压缩后移除', '仍在模型上下文里', '建议', '固定 2 个', '预设内', '预设外', '撤销'],
 ['pwsh', '预设内', 'skill', '预设内', '○常驻', '●按需', 'web_fetch', '预设外', 'web_search', '预设内'], ['待应用', '丢弃', '立即应用移除', '草稿'])
 
 test('session call frequency sits after tool tags and before state pills', ToolboxView, { t, sessionId: 'session-1' }, {
@@ -706,7 +714,7 @@ test('session reset confirmation', ToolboxView, { t, sessionId: 'session-1' }, {
 
 test('session dynamic off notice', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [dynamicOffData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
-}, ['动态模式 关', '动态模式关闭：本预设可用且未禁用的工具保持常驻'])
+}, ['动态模式 关', '动态模式 | [off]', '动态模式关闭：本预设可用且未禁用的工具保持常驻'])
 
 test('session special preset read-only notice', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [specialData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],

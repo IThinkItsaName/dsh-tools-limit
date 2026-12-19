@@ -19,7 +19,7 @@ dsh plugin --profile <profile> add github:IThinkItsaName/dsh-tools-limit
 - **设置 → 插件 → Toolbox**：全局默认、预设、规则、MCP 和调用统计。
 - **会话顶部「工具管理」**：当前会话的工具设置。
 
-加载立即生效。移除默认等下一次成功压缩。完整说明见 [docs/details.md](docs/details.md)。
+加载立即生效。移除默认等下一次成功压缩。安装、启用或会话进入动态模式时，会先按该对话已有的工具列表对齐：缺的工具补入，已在上下文里的目标隐藏工具留到下一次成功压缩；其中禁用工具在等待期间被调用会返回禁用错误。完整说明见 [docs/details.md](docs/details.md)。
 
 ## 测试
 

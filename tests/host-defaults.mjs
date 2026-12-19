@@ -15,7 +15,7 @@ const scratch = name => join(scratchRoot, name)
 const source = readFileSync(join(libDir, 'index.js'), 'utf8')
   .replace("import z from '@deepseek-ai/schemastery'", `
 function chain() { const o = {}; o.default = () => o; o.volatile = () => o; return o }
-const z = { boolean() { return chain() }, string() { return chain() }, object(value) { return value } }`)
+const z = { string() { return chain() }, object(value) { return value } }`)
   .replace("import { defineTool } from '@deepseek-ai/dsh-tools'", 'const defineTool = definition => definition')
   .replace("import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'", `
 const scopeOf = ctx => ctx?.__scopeKey
@@ -170,7 +170,7 @@ function makeWorld (stateFile, initialAgents = []) {
   const stateFile = scratch('ts-defaults-fresh.json')
   rmSync(stateFile, { force: true })
   const world = makeWorld(stateFile)
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
 
   const overview = (await world.invoke('/plugins/dsh-tools-limit/overview')).body
   check('fresh default dynamic mode is on', overview.dynamic?.default === true, JSON.stringify(overview.dynamic))
@@ -238,7 +238,7 @@ function makeWorld (stateFile, initialAgents = []) {
     recount: { onStart: false },
   }))
   const world = makeWorld(stateFile, [['old', 'ptc']])
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
 
   const state = world.stateOf()
@@ -291,7 +291,7 @@ function makeWorld (stateFile, initialAgents = []) {
     recount: { onStart: false },
   }))
   const world = makeWorld(stateFile, [['old', 'standard']])
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
   check('v5 migration adopts current defaults', state.version === 12 && state.dynamic?.default === true && state.defaults?.unlisted === 'on-demand' && state.defaults?.loadLimit === 5, JSON.stringify({ version: state.version, dynamic: state.dynamic, defaults: state.defaults }))
@@ -364,7 +364,7 @@ function makeWorld (stateFile, initialAgents = []) {
     recount: { onStart: false },
   }))
   const world = makeWorld(stateFile, [['old', 'standard']])
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
   check('v6 migration bumps to version 12', state.version === 12, JSON.stringify({ version: state.version }))
@@ -457,7 +457,7 @@ function makeWorld (stateFile, initialAgents = []) {
     recount: { onStart: false },
   }))
   const world = makeWorld(stateFile, [['old', 'standard']])
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
   check('v7 migration bumps to version 12', state.version === 12, JSON.stringify({ version: state.version }))
@@ -511,7 +511,7 @@ function makeWorld (stateFile, initialAgents = []) {
     recount: { onStart: false },
   }))
   const world = makeWorld(stateFile, [['old', 'standard']])
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
   check(
@@ -555,7 +555,7 @@ function makeWorld (stateFile, initialAgents = []) {
     recount: { onStart: false },
   }))
   const world = makeWorld(stateFile)
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
   check(
@@ -600,7 +600,7 @@ function makeWorld (stateFile, initialAgents = []) {
     recount: { onStart: false },
   }))
   const world = makeWorld(stateFile, [['old', 'standard']])
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
   check(
@@ -660,7 +660,7 @@ function makeWorld (stateFile, initialAgents = []) {
     recount: { onStart: false },
   }))
   const world = makeWorld(stateFile, [['old', 'standard']])
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
   check(
@@ -696,7 +696,7 @@ function makeWorld (stateFile, initialAgents = []) {
   const stateFile = scratch('ts-defaults-context.json')
   rmSync(stateFile, { force: true })
   const world = makeWorld(stateFile)
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   const agent = world.createAgent('C1', 'standard')
   let history = { tools: [], updates: [] }
   agent.session.toolHistory = () => history
@@ -792,7 +792,7 @@ function makeWorld (stateFile, initialAgents = []) {
   const stateFile = scratch('ts-defaults-context-header.json')
   rmSync(stateFile, { force: true })
   const world = makeWorld(stateFile)
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   const agent = world.createAgent('H1', 'standard')
   const baseHeader = [
     { name: 'read' },
@@ -984,7 +984,7 @@ function makeWorld (stateFile, initialAgents = []) {
   const stateFile = scratch('ts-defaults-reset-transition.json')
   rmSync(stateFile, { force: true })
   const world = makeWorld(stateFile)
-  mod.apply(world.ctx, { enabled: true, stateFile })
+  mod.apply(world.ctx, { stateFile })
   const agent = world.createAgent('R1', 'standard')
   const header = { tools: [{ name: 'read' }, { name: 'pwsh' }] }
   agent.session.requestHeader = () => header
@@ -1065,6 +1065,29 @@ function makeWorld (stateFile, initialAgents = []) {
       && r.body.pendingRemovals.length === 0
       && world.denyOf('R1').includes('web_search'),
     JSON.stringify({ tool: world.toolOf(r.body, 'web_search'), pending: r.body.pendingRemovals, deny: world.denyOf('R1') }),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// M. Plugin Config no longer exposes an enabled switch. A stale config key must
+//    not override the persisted Toolbox state, and /settings remains the only
+//    writer of state.enabled.
+{
+  const stateFile = scratch('ts-defaults-config-enabled.json')
+  rmSync(stateFile, { force: true })
+  const world = makeWorld(stateFile)
+  mod.apply(world.ctx, { enabled: false, stateFile })
+  const overview = (await world.invoke('/plugins/dsh-tools-limit/overview')).body
+  check(
+    'a legacy Config.enabled value cannot disable Toolbox',
+    overview.enabled === true && !Object.hasOwn(mod.Config, 'enabled') && Object.hasOwn(mod.Config, 'stateFile'),
+    JSON.stringify({ enabled: overview.enabled, config: Object.keys(mod.Config) }),
+  )
+  const changed = await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { enabled: false } })
+  check(
+    'the settings route remains the only Toolbox enabled switch',
+    changed.body.enabled === false && world.stateOf().enabled === false,
+    JSON.stringify({ response: changed.body.enabled, state: world.stateOf().enabled }),
   )
 }
 

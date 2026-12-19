@@ -21,14 +21,14 @@
   - 工具描述默认隐藏，列表保持紧凑；点击工具名称可展开/收起完整描述。默认按名称排序，工具栏提供排序（名称 / 来源 / 调用次数 / 已修改优先）。选择「来源」时按插件/Bundle 做二级分栏：DSH 官方稳定工具合并为「DSH 官方」一组；官方实验性插件按各自的 Bundle 合并组件包（组头为「DSH 实验性 · <插件标题>」，没有标题时回退 Bundle 包名；无法关联 Bundle 时回退来源包名）；第三方按已安装的 profile Bundle 分组（标题同样优先取本地化插件标题，缺省回退 Bundle 包名）；MCP 按 server 分组，未知来源排在最后。每组以带底色表头与左侧色条的次级卡片呈现，工具行缩进在卡片内，组头可收起/展开，并提供「统一设置」三态控件，把本组当前筛选出的可编辑工具统一设为常驻 / 按需 / 禁用（进入草稿）。组内状态一致时对应按钮选中，不一致时三个按钮都不选中。
 - **会话页**（会话顶部「工具管理」标签，`conversation.view` 槽，id `toolbox`，order 50）：
   - 这是整页视图：显示时会隐藏聊天输入区（composer）与会话列宽的左右拖拽柄（`[data-width-handle]`），切回其它标签后恢复。页面内容列最宽 920 px 并居中（与设置卡一致），滚动与页面背景仍由整页容器承担。
-  - 顶栏显示预设、动态模式、自定义/跟随、压缩次数；每次打开重新拉 `/state.json?session=`。
+  - 顶栏显示预设、动态模式开关、自定义/跟随、压缩次数；每次打开重新拉 `/state.json?session=`。动态模式开关只改本会话的快照，不动其它策略。
   - 托管会话的标题「工具管理」旁有视图下拉，选项为「工具」与「MCP」，默认「工具」视图。切到「工具」时只显示模型权限、工具栏、建议、固定组与工具列表；切到「MCP」时只显示 MCP 服务器卡片与加载上限，工具视图内容（包括待移除横幅与建议）全部隐藏；切换视图会把页面滚回顶部。特殊预设不显示该下拉，保持只读标题。插件内所有下拉（预设选择、排序、会话视图）统一使用应用共享的 `Menu`（随浅色/深色主题、选中项带对勾），不使用原生 `<select>`。
   - 工具卡片顶部有会话级开关「允许模型修改工具状态」：新会话的默认值由设置页「策略」的「全局默认 → 新会话允许模型修改工具状态」决定（默认关闭），本会话可单独覆盖；开启后模型可通过 `tools_manager` 把本会话未禁用的可配置工具在常驻 / 按需之间切换，只对本会话生效；详情见下文「模型修改工具状态权限」。
   - 「MCP」视图显示「MCP 服务器」卡片：逐服务器列出 Toolbox 托管状态、本地化后的官方状态、会话目标（未加载 / 已加载 / 待压缩后移除 / 已移除）、使用中 / 已加载 / 工具数量与活跃会话数，并用开关切换本会话的服务器 `on/off`（开关旁有可见的「本会话加载」标签）；还提供本会话的单次工具名加载上限与刷新状态按钮。跟随时显示「跟随全局默认」标签，只有存在会话级覆盖时才出现「使用全局默认」按钮，避免同一文案重复出现。未托管或没有 MCP manager 时卡片不冒充服务器控制。
   - 当前会话没有托管服务器时，MCP 视图的卡片隐藏长 on/off 说明，改为紧凑空态（说明在设置页 MCP 分区开启托管后服务器会出现），会话级加载上限仍可设置。
   - 特殊预设（`minimal` / `ptc` / `chat`）的会话只显示「此预设不参与工具管理」的只读说明，不出配置控件。
   - 会话页**没有草稿与应用按钮**：每次点选三态 Pills、组头「统一设置」或建议的「应用」都会立即写入本会话（`/apply`）。设置是目标，模型的实际加载以**最新请求头**为准：不在请求头中的目标可见工具显示「下次发送加载」，下一次发送进入；目标隐藏且仍在请求头中的工具显示「压缩后移除」，默认等下一次成功压缩（「立即应用」除外）；移除已应用但旧请求头仍含该工具时显示「下次发送移除」，下一次发送后消失。目标与实际已一致时不显示待生效标签；重新点回即可撤销，`重置为预设` 仍在顶部。会话页把实际加载过的**常驻**工具切到按需时，会把它保留为**按需已加载**（下一次请求仍可见，下一次成功压缩后卸载），不会立即变成「未加载」；最近一次请求头里没有实际加载过的工具（例如按需未加载时点常驻再点回按需，且期间没有请求）才立即成为按需未加载。只有「禁用」、卸载和模型 `tools_manager set` 走移除判断。测试或刷新页面时以服务端状态为准。
-  - `pendingRemovals` 警示横幅列出「目标已隐藏、但最新请求头仍包含」的工具（只有这类工具的移除需要等压缩）；「立即应用」必须经过确认弹窗。请求头来源缺失时回退到旧的已应用 deny 规则。
+  - `pendingRemovals` 警示横幅列出「目标已隐藏、但最新请求头仍包含」的工具（只有这类工具的移除需要等压缩）；「立即应用」必须经过确认弹窗。目标为 `off` 且仍在请求头中的工具，在等待压缩期间调用会先由 `tools/pre-execute` 门禁（带 `prepend`，位于审批之前）拒绝，`tools.guard()` 作为单调兜底，均返回“当前已禁用”的 tool error；按需待隐藏工具仍可调用，审批不会先于这一拒绝出现。请求头来源缺失时回退到旧的已应用 deny 规则。
   - 建议卡片（可直接「应用」或仅在当前页面忽略；已满足的建议不再显示）；固定组（guidance / 受保护工具）用 `DisclosureRow` 折叠；工具行在名称与状态标签之后显示本会话自己的 7 天调用数，行尾保留三态 Pills；标签包含预设内/预设外、已加载/未加载/压缩后移除/下次发送加载/下次发送移除。待生效行另有「撤销」按钮（`/apply` 的 `undo`）恢复该工具进入待生效前的设置目标。`已加载` 对应按需工具的 `loaded` 设置（成功压缩后、下一请求头产生前仍保持该标签），`未加载` 是按需未加载且没有待生效提示；`下次发送加载/移除`、`压缩后移除` 才按最新请求头对比显示。
   - 与设置卡一致：工具描述默认隐藏，点击工具名称展开/收起（固定组同样适用）；默认按名称排序，工具栏与固定组按所选排序（名称 / 来源 / 调用次数 / 状态）排列。按来源排序时，可编辑工具按插件/Bundle 做二级分栏（带底色表头、左侧色条与缩进的次级卡片）：DSH 官方稳定工具一组，官方实验性插件按各自 Bundle 合并组件包，第三方按已安装的 profile Bundle 分组；每组可收起/展开并带组头「统一设置」；组内状态不一致时三个按钮都不选中，点击任一状态会把本组当前筛选出的工具统一设为该状态（立即写入本会话）。固定的 guidance / 受保护工具仍单独一组，不参与统一设置。
   - `重置为预设` 弹窗里的「立即应用移除」仍需确认并提示可能整段重读。
@@ -43,7 +43,7 @@ DSH 的每个默认预设（`standard`、`cordis` 等）由自己的插件清单
 - 全新状态（state v12）：`dynamic.default = true`、`defaults.unlisted = "on-demand"`、`defaults.allowModelState = false`、`defaults.loadLimit = 5`、`presets = {}`、`dynamic.presets = {}`、`sources = {}`、`mcp.servers = {}`。新会话里，**预设内工具默认常驻**；**预设外工具默认按需**（动态模式开时才生效）；**官方 Timeline 工具默认常驻**，不受 `defaults.unlisted` 影响。带 `guidance` 的工具与 `tools_manager` 仍固定常驻，不受这些默认影响。每个会话还会维护 `knownTools`（当前仍存在、已处理过的工具名），用来识别之后新出现或重新出现的工具。
 - 官方 Timeline 工具指 `timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply`（与 `@deepseek-ai/dsh-timeline` 0.3.x 一致）。它们在插件启用期间会周期性地注入计划、提醒和讨论信息，因此默认常驻使这些消息始终有对应的工具可用。显式的预设或会话覆盖仍然优先，可把它们改为 `on-demand` / `off`。
 - 这条时间线默认是**代码级内置规则**，不是可快照的设置：没有显式覆盖的会话（包括已有会话）都会直接按常驻生效，无需「重置为预设」。其它设置（预设覆盖、`defaults.unlisted`、动态模式）仍按会话快照，只影响之后新建的会话；想套用那些新默认，在会话页点「重置为预设」。重置自身仍遵守缓存规则：移除等成功压缩。
-- v4 → v5：删除 `minimal` / `ptc` / `chat` 的预设与动态覆盖；其它预设、统计、规则与 recount 设置保留。v5 → v6：`dynamic.default` 设为 `true`、`defaults.unlisted` 设为 `"on-demand"`；已有会话的 `snapshot` 保持不变。v6 → v7：从预设覆盖里删除仅重复新 Timeline 默认的 `resident` 条目（新增内置规则后它们不再需要），保留 `on-demand` / `off`；会话覆盖、`loaded` 与快照不改。v7 → v8：移除逐工具的 `unloadOnCompact` 选项，预设、会话与快照里的旧对象策略统一转为状态字符串；已加载的 on-demand 工具固定在下一次成功压缩后卸载。v8 → v9：新增 `rules.turnN` 与每会话 `turnCount`。v9 → v10：新增学习到的工具来源映射 `sources`；只做增量补齐。v10 → v11：新增每会话 `knownTools`；受管 v10 会话先置为空集，使下一次 apply 把旧的“已隐藏但仍在可见面”待移除状态一次性按目标策略应用（新工具不再以“待移除”出现在界面上）。v11 → v12：新增 `defaults.loadLimit = 5`、顶层 `mcp.servers` 与每会话 `mcp` / 可选 `loadLimit`；已有会话的 `mcp` 一律置空（不回填服务器默认、不自动加载），旧工具策略、快照和统计保持不变。
+- v4 → v5：删除 `minimal` / `ptc` / `chat` 的预设与动态覆盖；其它预设、统计、规则与 recount 设置保留。v5 → v6：`dynamic.default` 设为 `true`、`defaults.unlisted` 设为 `"on-demand"`；已有会话的 `snapshot` 保持不变。v6 → v7：从预设覆盖里删除仅重复新 Timeline 默认的 `resident` 条目（新增内置规则后它们不再需要），保留 `on-demand` / `off`；会话覆盖、`loaded` 与快照不改。v7 → v8：移除逐工具的 `unloadOnCompact` 选项，预设、会话与快照里的旧对象策略统一转为状态字符串；已加载的 on-demand 工具固定在下一次成功压缩后卸载。v8 → v9：新增 `rules.turnN` 与每会话 `turnCount`。v9 → v10：新增学习到的工具来源映射 `sources`；只做增量补齐。v10 → v11：新增每会话 `knownTools`；受管 v10 会话先置为空集，使下一次 apply 按当时的最新请求头重新核对（仍在请求头中的工具等成功压缩，不在其中的按目标策略应用；之后的工具状态仍按现行两层对比判断）。v11 → v12：新增 `defaults.loadLimit = 5`、顶层 `mcp.servers` 与每会话 `mcp` / 可选 `loadLimit`；已有会话的 `mcp` 一律置空（不回填服务器默认、不自动加载），旧工具策略、快照和统计保持不变。
 
 ### 不参与管理的特殊预设
 
@@ -60,7 +60,7 @@ Toolbox 不接管 MCP 连接。官方 `mcpManager` 仍拥有服务器 entry、�
 - 服务器策略（`state.mcp.servers.<server>`）包括 `managed`、`selected`（`null` 表示全部，或显式工具名数组）、逐工具默认 `tools`（未配置为 `resident`）、`autoLoad`、`autoStopMinutes`（默认 0）与学习到的 `knownTools`。
 - 只有用户显式打开「由 Toolbox 管理」时才 `managed = true`。管理器条目仍为 `on-demand` 时，设置页要求确认，再通过 `configEditor` 将其官方 `toolLoading` 改为 `eager`；`dsh-mcp-manager` 的 `servers` 配置和 `dsh-mcp-manager/server` 行两条来源都支持。由插件通过 `mcpManager.register` 直接注册的 on-demand 服务器没有可编辑的官方配置，Toolbox 会拒绝转换并回宿主原因；已 eager 的注册型服务器可以托管。取消托管不会把 eager 改回 on-demand。
 - 服务器被托管后，每个受管会话记录 `session.mcp[server] = { target: "on" | "off", active: null | string[], offApplied: boolean }`；`active` 记录本会话已经加载的工具子集。只有会话记录 `target` 为 `on` 时该服务器才参与本会话工具面；没有记录或 `target` 为 `off` 都视为未加载，其工具不会进入模型工具面。0.6.7 起不再对受管服务器沿用 v11 通用工具策略，因此升级前没有记录的旧会话也不会显示这些工具（`instructions/resources` 仍由官方连接决定）。如果服务器是在会话已经通过通用策略看到工具之后才被托管，这些工具的首次隐藏也立即应用（不等成功压缩）；之后受管服务器工具的状态变更与普通工具一样按最新请求头判断：不在请求头中的立即隐藏，仍在其中的等下一次成功压缩。
-- 新会话创建时，`autoLoad` 为真的受管服务器会得到 `target:"on"` 和默认选中集合；其中状态为 `on-demand` 的选中工具会加入 `loaded`，即使服务器当前处于暂停状态也会记住这些名字，恢复后立即生效。`重置为预设` 会按当前 MCP 默认重建本会话的服务器记录；旧会话只有显式加载、修改或重置时才写入记录。
+- 新会话创建时，`autoLoad` 为真的受管服务器会得到 `target:"on"` 和默认选中集合；其中状态为 `on-demand` 的选中工具会加入 `loaded`，即使服务器当前处于暂停状态也会记住这些名字，恢复后立即生效。已有会话显式整组加载服务器（会话页、`tools_manager load servers`、`/plugins/dsh-tools-limit/mcp-apply`）时也按同一规则回填 `loaded`，暂停或重连中的服务器恢复后同样生效；按名称加载仍只接受当前已注册的工具。`重置为预设` 会按当前 MCP 默认重建本会话的服务器记录；旧会话只有显式加载、修改或重置时才写入记录。
 - 服务器加载后，本会话每个受管 MCP 工具若没有显式工具策略，就使用服务器的逐工具默认，未配置默认**常驻**；预设或会话里该工具已有的显式策略仍优先。会话页开关与模型 `tools_manager load servers` 按服务器 `selected` 集合加载；可以按工具名只加载子集。`active` 是已加载的子集，选中的工具未必都已加载。
 - 会话「工具」列表与 `/state.json` 的 `tools` 不再返回被受管服务器 gate 隐藏的工具（未加载、`target:"off"` 或不在 `active` 子集）；MCP 视图服务器卡片与 `mcpServers` 的全量工具计数保留。未加载的服务器不会在会话工具页显示成可调的常驻工具；需要先在 MCP 视图或由模型 `load servers` 加载它。
 - 会话级 `off` 立即把 `target` 置为 `off`：不在最新请求头中的工具有效隐藏；仍在请求头中的工具等下一次成功压缩隐藏。服务器 `offApplied` 边界也默认在成功压缩时完成，清空该服务器的 `active`、置真 `offApplied`，并移除该组 `loaded`。压缩前重新 `on` 可取消移除。`on` 跨成功压缩保留；`resident` 工具保持；通过 `loaded` 加载的 `on-demand` 工具仍按既有规则在成功压缩后清空。
@@ -99,7 +99,9 @@ Toolbox 不接管 MCP 连接。官方 `mcpManager` 仍拥有服务器 entry、�
 
 `Session.toolHistory()` 的基线工具与历史 `tool-addition` 会为提供方投影保留已移除的定义，不能作为「当前实际加载」的判断依据：只有在 `requestHeader()` 不可用时才回退到它。`immediate: true` 仍保留为**显式逃生口**，会让当前请求最坏多付一次整段非缓存输入，界面必须给出警告。
 
-首次被某个会话见到的工具（例如刚启用的插件注册的工具）没有可移除的旧可见面，宿主按当前目标策略直接应用隐藏；之后对同一工具的状态变更按上文的两层对比判断。state v11 用每会话 `knownTools` 区分「新工具」与「已处理工具」，并监听 `tools/change`（防抖后重算活动会话），因此新工具注册后不需要等界面刷新或手动点“立即应用”。每次 apply 会先从 `knownTools` 剔除当前已不存在的工具；停用插件后再启用时，其工具重新出现仍按新工具处理，目标为隐藏时立即应用，不会进入待移除。成功压缩后会话记录 `contextReset`；下一次构造请求前所有旧系列工具都视为不在实际请求头中，`request/header` 事件清除该标记并换用新的实际工具集。常驻→按需的“保留为按需已加载”转换会读取重置前的最近一次请求头来判断是否实际加载过。`Session.requestHeader()` 不可用时才回退到 `Session.toolHistory()` 作为保守的声明集；两者都无法取得时按旧的「已应用 deny」规则（移除仍延迟，且不做上下文提示）。
+**进入动态模式时的基线**：安装 / 加载 / 启用 Toolbox（从停用切回启用、内部 `enabled` 关→开）以及某个会话的有效动态模式从关到开（会话页开关、重置为预设等）时，宿主先把该会话最新 `requestHeader().tools` 当作现状基线：目标可见但缺失的工具直接补入；目标隐藏但仍在请求头的工具不加入 deny，显示为待压缩移除；其中目标 `off` 的工具注册 `tools.guard()`，并由带 `prepend` 的 `tools/pre-execute` 门禁在审批前直接拒绝调用。目标隐藏且不在请求头的工具照常立即 deny。成功压缩后（`allowRemovals`）再统一应用移除并撤掉 guard/前置门禁集合。DSH 宿主重启期间没有新的对话请求、工具面不变，因此不为它另设触发；插件每次加载时仍按同一基线路径核对一次，结果应与不额外处理一致。
+
+首次被某个会话见到且不在最新请求头中的工具（例如刚启用的插件注册的工具）没有可移除的旧可见面，宿主按当前目标策略直接应用隐藏；仍在请求头中的工具即使首次被当前管理路径见到，也按上文等下一次成功压缩。之后对同一工具的状态变更按上文的两层对比判断。state v11 用每会话 `knownTools` 区分「新工具」与「已处理工具」，并监听 `tools/change`（防抖后重算活动会话），因此目标隐藏的新工具只要不在请求头中，注册后不需要等界面刷新或手动点“立即应用”。每次 apply 会先从 `knownTools` 剔除当前已不存在的工具；重新出现的工具按当前请求头判定：不在请求头中立即隐藏，仍在请求头中的等下一次成功压缩（重新进入管理时同样以请求头为基线）。成功压缩后会话记录 `contextReset`，并记录当时的最近请求头序号；下一次构造请求前所有旧系列工具都视为不在实际请求头中，`request/header` 事件清除这两个标记并换用新的实际工具集。插件加载/启用或会话再次进入管理时，若会话日志中已有比记录序号更新的 `request/header`，会先清除已过期的 `contextReset`，避免把离线期间产生的新请求当作旧系列。常驻→按需的“保留为按需已加载”转换会读取重置前的最近一次请求头来判断是否实际加载过。`Session.requestHeader()` 不可用时才回退到 `Session.toolHistory()` 作为保守的声明集；两者都无法取得时按旧的「已应用 deny」规则（移除仍延迟，且不做上下文提示）。
 
 会话页的待生效行可以撤销：`POST /apply { session, undo: [name] }` 会恢复点击前与实际加载一致的目标（例如把按需未加载工具点成常驻并显示「下次发送加载」再撤销，恢复为按需未加载；把工具禁用并显示「压缩后移除」再撤销，恢复禁用前的可见目标）。撤销记录存于会话可选的 `pendingUndo`；当目标与实际重新一致、或不再对应任何待生效状态时，会话视图会清理这条过期基线。由模型或 MCP 路径产生、没有记录时按当前状态类型保留 on-demand 或 resident 并匹配实际可见性。
 
@@ -125,7 +127,7 @@ Toolbox 不接管 MCP 连接。官方 `mcpManager` 仍拥有服务器 entry、�
 
 ### 会话快照（预设只影响新会话）
 
-会话第一次出现时，把当时的预设策略、预设外工具的 `defaults.unlisted` 与动态模式一起**快照**进会话记录。之后改设置、改预设、改默认、改全局动态模式都只影响之后新建的会话，已有会话（包括重启恢复的）保持不变。会话页的「重置为预设」会重新快照当前设置（默认也要等压缩才移除）。官方 Timeline 的内置常驻规则不写入快照、对所有没有显式覆盖的会话生效；如果快照里已经冻结了时间线工具的显式策略，仍按快照执行。
+会话第一次出现时，把当时的预设策略、预设外工具的 `defaults.unlisted` 与动态模式一起**快照**进会话记录。之后改设置、改预设、改默认、改全局动态模式都只影响之后新建的会话，已有会话（包括重启恢复的）保持不变。会话页的**动态模式开关**只改本会话快照里的 `dynamic`，不改预设、默认、`unlisted` 或工具策略；它从关到开时按「进入动态模式」处理。会话页的「重置为预设」会重新快照当前设置（默认也要等压缩才移除）。官方 Timeline 的内置常驻规则不写入快照、对所有没有显式覆盖的会话生效；如果快照里已经冻结了时间线工具的显式策略，仍按快照执行。
 
 「预设内 / 预设外」按会话当前绑定的预设作用域实时判断：`agentPresets.acquireScope(preset)` 给出预设 generation 的 scope key；对预设作用域调用 tools 服务的 `names(scope)`，自有工具名 = `known - restrictable`；会话侧用 `scopeParentOf(scopeOf(agent.ctx))` 取得同一 scope。这样与 DSH 实际装配的预设插件保持一致，而不是硬编码工具名单。无法判断时保守回退为常驻，避免意外隐藏工具。
 
@@ -136,6 +138,7 @@ Toolbox 不接管 MCP 连接。官方 `mcpManager` 仍拥有服务器 entry、�
 宿主为设置页工具全集与会话视图的每个工具返回 `source`、`official`、`experimental` 与 `bundle`：
 
 - 设置页工具全集与来源列表以**当前仍存在的工具贡献**为准：托管预设作用域的可见工具、活会话作用域当前贡献的工具，以及 Toolbox 规则隐藏但仍注册着的工具。Toolbox 的 `known` 定义缓存只提供名称与描述，不会让已停用插件遗留的工具继续计入。停用或启用插件后，`tools/change` 触发重算；下一次 `/overview` 或 `/state.json` 读取会反映新集合。会话目录同样按当前贡献过滤，因此被 Toolbox 自身的 deny 隐藏的工具仍可管理，但已不再注册的工具不再出现。
+- **会话目录**还要求工具当前对该 Agent 可见，或属于 Toolbox 自己已应用的 deny：被其它插件 `tools.restrict`/mask 而不可见、且不在 Toolbox `session.appliedDeny` 中的工具（例如 Timeline 在 `allowTodo: false` 时 mask 的 `todo_write`）不会列出，也不计入 `pendingLoads` / `pendingRemovals`；Toolbox 自己隐藏的工具仍保留在目录中供管理。此过滤是**会话级**的；设置页全集仍可按预设声明列出该工具，外部插件解除限制后它会重新出现在会话目录中。
 - 内置表来自 DSH 0.3.0-rc.2 的官方工具目录，另补官方 Timeline 与 CUA 工具；任何 `@deepseek-ai/` 包来源也算官方。官方稳定工具统一归入「DSH 官方」；官方实验性插件设 `experimental: true`，并按各自 Bundle 分组，组头显示「DSH 实验性 · <插件标题>」。识别依据是 `@deepseek-ai/dsh-experimental-*` 前缀，以及 DSH 0.3.0-rc.2 中位于 `packages/experimental/` 且会贡献工具的包（如 `dsh-timeline`、`dsh-tool-ralph` 等）和由官方实验性 bundle 提供的工具包（如 `dsh-plugin-market`）。
 - 第三方来源在运行时学习：宿主包装各上下文解析到的 tools 服务 `register()`，在真正注册前把调用栈对应到最近的 `package.json` 包名，并写入 `state.sources`（只保留字符串来源）；`mcp__<server>__<tool>` 直接归为 `mcp:<server>`；`tools_manager` 归为 `dsh-tools-limit`。静态官方表与已学习来源都没覆盖到的工具显示「未知来源」。
 - `bundle` 是宿主按插件管理器（`pluginManager.listBundles()`）的当前 profile 元数据解析的归属：取每个已启用 Bundle 的 `rows[].moduleName` 包名以及 Bundle 自身包名，映射到 `{ name, title }`；`title` 取 Bundle 的本地化标题（`meta.title`）。官方实验性来源只匹配官方实验性 Bundle，第三方来源只匹配已安装的 `profile` Bundle；找不到时 `bundle` 为 `null`。索引缓存 5 秒，`/overview` 请求强制刷新，`/state.json` 与 `tools_manager` 执行时按 TTL 检查，`plugin-manager/changed` 事件会让缓存失效并后台刷新。没有 `pluginManager` 服务时保留旧行为：按 `source` 包名分组。
@@ -157,9 +160,10 @@ Toolbox 不接管 MCP 连接。官方 `mcpManager` 仍拥有服务器 entry、�
 ### 默认延迟、显式立即
 
 - `session.appliedDeny` 记录上一次真正应用的 deny 集合；`applyTo` 对**最新请求头仍包含的工具**默认取「目标 deny ∩ 已应用 deny」，只取消 deny（新增可见），不新增 deny（移除延后）；不在请求头中的工具允许直接新增 deny（立即隐藏）。
-- `session.contextReset` 在成功压缩后置真，表示下一次请求会开新系列；下一次 `request/header` 事件清除它。实际加载集合来自 `Session.requestHeader().tools`（最近一次请求头，完整对应当前请求里模型拿到的工具）；`requestHeader()` 不可用时回退到 `Session.toolHistory()` 作为保守声明集，两者都缺失时保持旧的已应用 deny 规则。
-- v11 起每个会话保存 `knownTools`（当前仍存在、它已经处理过的工具名）。每次 apply 在计算新鲜度前，会按当前工具服务的贡献集合剔除已消失的名字；因此停用一个带工具的插件再启用时，其工具重新出现视为新工具，目标为隐藏时立即应用，不产生 pending removal。目标为隐藏、且不在 `knownTools` 里的工具视为新工具，其 deny 在首次发现时立即应用；包括插件热启用后新注册的工具，以及 DSH 离线期间启用的插件。之后对同一仍存在工具的显式状态变更仍按常规延迟。
-- 宿主监听 `tools/change` 事件，防抖 0ms 后对活动会话重算，因此新工具无需等压缩或手动点立即应用；监听 `plugin-manager/changed` 会让 Bundle 元数据缓存失效。
+- `session.contextReset` 在成功压缩后置真，表示下一次请求会开新系列；同时 `session.contextResetHeaderSeq` 记录压缩时的最近请求头序号。下一次 `request/header` 事件清除两者；进入管理时若会话日志已有更晚的请求头，也会清除过期的重置标记。实际加载集合来自 `Session.requestHeader().tools`（最近一次请求头，完整对应当前请求里模型拿到的工具）；`requestHeader()` 不可用时回退到 `Session.toolHistory()` 作为保守声明集，两者都缺失时保持旧的已应用 deny 规则。
+- v11 起每个会话保存 `knownTools`（当前仍存在、它已经处理过的工具名）。每次 apply 在计算新鲜度前，会按当前工具服务的贡献集合剔除已消失的名字；工具重新出现时会被视为新工具。请求头可用时仍以请求头为准：目标隐藏且不在最新请求头中的工具立即应用 deny（包括停用后再启用的插件工具、插件热启用后新注册且未进入请求头的工具，以及 DSH 离线期间启用的插件）；仍在最新请求头中的工具即使不在 `knownTools` 里，也等下一次成功压缩。进入/重新进入管理时同样按这条基线规则处理。只有请求头与 `toolHistory` 都不可用时，才退回 `knownTools`/fresh 判定：以上新工具的 deny 在首次发现时立即应用。之后对同一仍存在工具的显式状态变更仍按常规延迟。
+- 宿主监听 `tools/change` 事件，防抖 0ms 后对活动会话重算，因此不在请求头中的目标隐藏新工具无需等压缩或手动点立即应用；已在请求头中的新工具仍等成功压缩。监听 `plugin-manager/changed` 会让 Bundle 元数据缓存失效。
+- 进入管理时的 `entryState` 与 `disabledGuards` 都是进程内状态。`entryState` 按会话记录上次的 active/dynamic，**故意不在 `agent/disposed` 时清除**：同一 Session 的 Agent 可能在插件仍在运行时重建，若把它当成首次进入管理而重跑基线，可能把已经应用（例如显式 `immediate`）的 deny 抬掉，直到下一次压缩。插件重载或 Host 重启会清空该表并重新走基线。`disabledGuards` 则随 `agent/disposed` 与插件卸载释放；`tools/pre-execute` 前置门禁读取同一集合。
 - 视图里的 `pendingRemovals` 只列出「目标策略已隐藏、但最新请求头仍包含」的工具，条目上带 `pendingHide: true`；`pendingLoads` 列出目标可见但不在请求头中的工具（`pendingLoad: true`），`pendingNextRemovals` 列出移除已应用但旧请求头仍包含的工具（`pendingNextRemove: true`）。每个工具同时带 `inContext`；请求头已不含该工具时不会出现在移除类待生效列表里。设置目标已等于实际加载时不产生任何待生效状态。
 - 成功压缩（`compaction/end` 且没有 `error`）时 `applyTo(..., { allowRemovals: true })`，全部延后移除一起应用；失败压缩不动可见面、`compactCount` 也不计。
 - 各入口都接受 `immediate: true`：`/apply`、`/settings`、`tools_manager` 的 `unload`/`set`（模型的 `clear` 不开放）。
@@ -172,6 +176,7 @@ Toolbox 不接管 MCP 连接。官方 `mcpManager` 仍拥有服务器 entry、�
 
 - 开：`on-demand` / `off` 才有意义，会话能看到 `tools_manager`。
 - 关：本预设可用且非 `off` 的工具一律常驻（只属于其它预设的工具仍不列入本预设），会话看不到 `tools_manager`（由 deny 实现，注册表不撤销，避免移除已有工具）。
+- 会话页有独立的动态模式开关：只改本会话的 `snapshot.dynamic`。关→开按「进入动态模式」用当前请求头做基线；开→关让按需工具恢复常驻并隐藏 `tools_manager`，已有上下文里的移除仍等成功压缩。
 - 全局默认 `dynamic.default`（v6 起全新安装为 `true`：预设外按需的默认需要动态模式开启），可按预设覆盖（`dynamic.presets`）；二者都在会话创建时快照。特殊预设（`chat`/`minimal`/`ptc`）不受二者影响，始终按未管理处理。
 
 ## 发现工具 `tools_manager`
@@ -222,6 +227,7 @@ Toolbox 不接管 MCP 连接。官方 `mcpManager` 仍拥有服务器 entry、�
 | GET | `/plugins/dsh-tools-limit/overview` | 设置页数据：预设/默认（含 `loadLimit`）/规则/recount、`availablePresets`（来自 `agentPresets.list()`，已过滤特殊预设）、`excludedPresets`、`presetTools`（每个可管理预设的预设内工具名）、`presetVisible`（每个预设作用域可见、且不是其它预设专属的工具名）、工具全集、`mcpServers`（官方管理器当前服务器 + Toolbox 策略 + 已知工具）、`mcpManagerAvailable`、`mcpPauseSupported`、统计 |
 | POST | `/plugins/dsh-tools-limit/apply` | `{ session, tools, immediate? }`；`{ session, undo: [name] }` 撤销待生效修改；`{ session, mode: "follow", immediate? }` 重置为预设；特殊预设会话为 no-op |
 | POST | `/plugins/dsh-tools-limit/model-state` | `{ session, allowModelState: boolean }`：切换该会话是否允许模型通过 `tools_manager set` 修改未禁用工具的状态，以及是否允许 `unload servers`；特殊预设会话拒绝 |
+| POST | `/plugins/dsh-tools-limit/dynamic` | `{ session, dynamic: boolean }`：切换该会话快照里的动态模式；关→开按进入动态模式对齐，不修改其它策略；Toolbox 停用或特殊预设会话拒绝 |
 | POST | `/plugins/dsh-tools-limit/apply-all` | `{ preset, tools, immediate? }`，只作用于同一预设的活动会话；跳过未管理会话 |
 | POST | `/plugins/dsh-tools-limit/settings` | `{ enabled?, dynamicDefault?, dynamicPresets?, unlisted?, rules?, recount?, preset?, tools?, immediate? }`；`dynamicPresets: { [preset]: true\|false\|null }`（`null` 删除覆盖）；`unlisted` 只影响预设外工具；`preset` + `tools` 里值为 `null` 的工具删除该预设覆盖、回到跟随默认；受保护工具与特殊预设跳过；设置改动只影响新会话，`enabled` 例外（见下） |
 | POST | `/plugins/dsh-tools-limit/recount` | `{ scope?, session?, rebuildCompactCount? }`，用会话日志重算统计 |
@@ -230,6 +236,8 @@ Toolbox 不接管 MCP 连接。官方 `mcpManager` 仍拥有服务器 entry、�
 | POST | `/plugins/dsh-tools-limit/mcp-apply` | `{ session, server?, target?: "on"\|"off", loadLimit?: number\|null }`；`target:'on'` 在会话加载服务器（必要时释放自动停服暂停）并应用当前选中集合，`off` 等待压缩；`loadLimit:null` 清除会话覆盖 |
 
 停用（`enabled: false`）会释放所有 deny —— 对模型是**新增**，立即生效；同时会释放 Toolbox 持有的自动停服暂停租约，使服务器按官方当前配置恢复。重新启用会在活动会话上产生移除，默认等压缩（`immediate: true` 立即），并按保存的自动停服设置重新计时。路由需要页面凭据（与桌面端其它插件路由一致）。
+
+这里的 `enabled` 是 Toolbox 自己状态文件里的字段（由设置页顶部启用条写入），不是 DSH 插件 Config。插件 Config 只保留 `stateFile`；旧版本插件配置里残留的 `enabled` 会被忽略，不会启停 Toolbox。
 
 ## 状态文件
 
@@ -269,6 +277,7 @@ Toolbox 不接管 MCP 连接。官方 `mcpManager` 仍拥有服务器 entry、�
       "compactCount": 0,       // 成功压缩次数
       "turnCount": 0,          // 已结束的对话轮数
       "contextReset": true,    // 可选；成功压缩后、下一次请求头前的旧系列重置标记
+      "contextResetHeaderSeq": 123, // 可选；压缩时的最近请求头序号，用于识别离线期间有新请求
       "snapshot": {            // 创建时冻结的设置
         "preset": "standard|null",
         "dynamic": true,
@@ -306,7 +315,7 @@ v8 → v9 迁移：新增按轮数触发自动建议的 `rules.turnN`（缺省 `
 
 v9 → v10 迁移：新增 `sources`（学习到的工具来源映射）；读取时只保留非空字符串条目，缺省为空对象。不重写既有策略、快照或统计。
 
-v10 → v11 迁移：新增每会话 `knownTools`（已处理的工具名）。受管 v10 会话先置为空数组，下一次 apply 会把旧的目标隐藏状态一次性立即应用，用来清理旧版“新工具显示为未加载 + 压缩后生效”的遗留状态；之后新工具由 `knownTools` 识别并即时应用。特殊预设会话不写入这个基线。
+v10 → v11 迁移：新增每会话 `knownTools`（已处理的工具名）。受管 v10 会话先置为空数组，下一次 apply 会按当时的最新请求头重新核对：仍在请求头中的工具等成功压缩，缺失的工具立即按目标策略处理；因此旧版“新工具显示为未加载 + 压缩后生效”的状态由现行规则接管，不在请求头中的新工具会即时隐藏。特殊预设会话不写入这个基线。
 
 v11 → v12 迁移：新增 `defaults.loadLimit`（缺省 5）、顶层 `mcp.servers` 和每会话 `mcp` / 可选 `loadLimit`。已有会话的 `mcp` 一律置为空对象，不自动加载任何服务器、不回填服务器默认值；旧工具策略、`loaded`、快照、统计、规则和 `recount` 保留。特殊预设的 MCP 会话记录也始终为空。
 
@@ -314,8 +323,8 @@ v11 → v12 迁移：新增 `defaults.loadLimit`（缺省 5）、顶层 `mcp.ser
 
 ## 兼容性
 
-- `engines.dsh: >=0.2.2-rc.1 <0.4.0`；宿主侧依赖 `webServer` / `agents` / `tools` 三个服务、`session/event` 事件与 `@deepseek-ai/dsh-scope`。`agentPresets` 用于在设置卡列出可用预设并用 `acquireScope(id)` 取得预设 generation 的作用域；预设内/外工具通过工具服务按 scope 的 `names()`（`known - restrictable`）与会话的作用域父链判定。宿主版本缺少这些能力时，预设内/外判断会保守回退为常驻，设置卡仍可用；预设归属无法取得时不会主动隐藏其它预设的工具。工具来源依赖 Cordis 的 `internal/get` 与 `tools.register` 包装；缺少该事件时仍使用静态官方表与已持久化的 `sources`。插件/Bundle 分组依赖 `pluginManager.listBundles()`；服务不可用时 `bundle` 为空并按来源包名分组。新工具即时隐藏依赖 `tools/change` 事件；缺失时新工具仍会在下一次 apply（页面操作或压缩）时按目标策略处理。
-- MCP 管理层是可选能力：宿主通过 `mcpManager.inventory()`（缺省回退 `list()` + `config.servers`）、`tools.names()` 与 `configEditor` 做服务器读取、当前注册过滤与 eager 转换。`tools_manager` 搜索和会话服务器视图在 manager 缺失时仍可运行，但会按无服务器处理；自动停服还需要 `mcpManager.pause`，宿主没有该接口时设置页显示提示并禁用自动停服，不会写配置。官方 0.3.0-rc.3 manager 仍没有 pause；Toolbox 0.6.3 起通过 `lib/mcp-pause-compat.js` 在运行时补齐它和脱敏 inventory，因此 DSH 更新覆盖 `app.asar` 不再丢失该能力。兼容层依赖当前 manager 的内部形状，未来 DSH 若改这些私有结构会跳过安装并回落到“暂停不可用”提示，届时需要按新版本调整兼容层。
+- `engines.dsh: >=0.2.2-rc.1 <0.4.0`；宿主侧依赖 `webServer` / `agents` / `tools` 三个服务、`session/event` 事件与 `@deepseek-ai/dsh-scope`。`agentPresets` 用于在设置卡列出可用预设并用 `acquireScope(id)` 取得预设 generation 的作用域；预设内/外工具通过工具服务按 scope 的 `names()`（`known - restrictable`）与会话的作用域父链判定。宿主版本缺少这些能力时，预设内/外判断会保守回退为常驻，设置卡仍可用；预设归属无法取得时不会主动隐藏其它预设的工具。工具来源依赖 Cordis 的 `internal/get` 与 `tools.register` 包装；缺少该事件时仍使用静态官方表与已持久化的 `sources`。插件/Bundle 分组依赖 `pluginManager.listBundles()`；服务不可用时 `bundle` 为空并按来源包名分组。目标隐藏的新工具在不在最新请求头中时即时隐藏依赖 `tools/change` 事件；缺失时仍会在下一次 apply（页面操作或压缩）时按同一规则处理；已在请求头中的工具仍等成功压缩。
+- MCP 管理层是可选能力：宿主通过 `mcpManager.inventory()`（缺省回退 `list()` + `config.servers`）、`tools.names()` 与 `configEditor` 做服务器读取、当前注册过滤与 eager 转换。`tools_manager` 搜索和会话服务器视图在 manager 缺失时仍可运行，但会按无服务器处理；自动停服还需要 `mcpManager.pause`，宿主没有该接口时设置页显示提示并禁用自动停服，不会写配置。官方 0.3.0-rc.4 manager 仍没有 pause；Toolbox 0.6.3 起通过 `lib/mcp-pause-compat.js` 在运行时补齐它和脱敏 inventory，因此 DSH 更新覆盖 `app.asar` 不再丢失该能力。兼容层依赖当前 manager 的内部形状，未来 DSH 若改这些私有结构会跳过安装并回落到“暂停不可用”提示，届时需要按新版本调整兼容层。
 - 官方 Timeline 的默认识别使用固定的 5 个工具名（与 `@deepseek-ai/dsh-timeline` 0.3.x 对齐）；若未来 DSH 给该插件增删工具名，需要同步这个名单。
 - 客户端半边依赖 DSH 自带的 `@deepseek-ai/dsh-client-ui-primitives`（见 `peerDependencies` 与 `dsh.client.inject`）；`lib/client.js` 是手写纯 JS，无需构建。
 - 每会话的 `restrict({ deny })` 都挂在 `ctx.effect` 上，插件卸载即释放，不会留下禁用的工具面。

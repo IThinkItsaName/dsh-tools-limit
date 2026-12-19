@@ -14,7 +14,7 @@ const scratch = name => join(scratchRoot, name)
 const source = readFileSync(join(libDir, 'index.js'), 'utf8')
   .replace("import z from '@deepseek-ai/schemastery'", `
 function chain() { const o = {}; o.default = () => o; o.volatile = () => o; return o }
-const z = { boolean() { return chain() }, string() { return chain() }, object(value) { return value } }`)
+const z = { string() { return chain() }, object(value) { return value } }`)
   .replace("import { defineTool } from '@deepseek-ai/dsh-tools'", 'const defineTool = definition => definition')
   .replace("import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'", `
 const scopeOf = ctx => ctx?.__scopeKey
@@ -70,6 +70,7 @@ const restrictLog = []
 const logs = []
 const routes = new Map()
 const handlers = {}
+const listenerOptions = {}
 const scopeEvents = {}
 const pluginBundles = []
 const effectCleanups = []
@@ -96,6 +97,8 @@ function presetScope (preset) {
 
 function createAgent (id, preset) {
   const deny = new Set()
+  const externalDeny = new Set()
+  const guards = new Set()
   const api = {
     restrict ({ deny: list }) {
       deny.clear()
@@ -103,8 +106,13 @@ function createAgent (id, preset) {
       restrictLog.push({ id, deny: [...list] })
       return () => { deny.clear() }
     },
+    guard (guard) {
+      guards.add(guard)
+      return () => { guards.delete(guard) }
+    },
     getAll () {
-      return [...defs.values()].filter(def => !deny.has(def.name) && !mcpPausedForTool(def.name))
+      return [...defs.values()].filter(def =>
+        !deny.has(def.name) && !externalDeny.has(def.name) && !mcpPausedForTool(def.name))
     },
   }
   const agent = {
@@ -112,6 +120,8 @@ function createAgent (id, preset) {
     session: { preset },
     ctx: { tools: api, __scopeKey: { __scopeParent: presetScope(preset) } },
     _deny: deny,
+    _externalDeny: externalDeny,
+    _guards: guards,
   }
   agents.set(id, agent)
   return agent
@@ -265,7 +275,7 @@ const services = {
 
 const ctx = {
   logger: () => ({ info: message => logs.push(message) }),
-  on (name, handler) { handlers[name] = handler; return () => {} },
+  on (name, handler, options) { handlers[name] = handler; listenerOptions[name] = options; return () => {} },
   inject (deps, callback) {
     const scope = {
       get: name => services[name],
@@ -283,7 +293,7 @@ const ctx = {
   get (name) { return services[name] },
 }
 
-mod.apply(ctx, { enabled: true, stateFile })
+mod.apply(ctx, { stateFile })
 
 const invoke = (path, { method = 'GET', body, url } = {}) => {
   const handler = routes.get(path)
@@ -311,6 +321,15 @@ const view = async id => (await invoke('/plugins/dsh-tools-limit/state.json', { 
 const emit = (event, session, payload) => handlers['session/event']({ id: session }, payload)
 const stateOf = () => JSON.parse(readFileSync(stateFile, 'utf8'))
 const denyOf = id => [...agents.get(id)._deny].sort()
+const guardDenialOf = (id, name) => {
+  const agent = agents.get(id)
+  const execution = { name, agent }
+  for (const guard of agent._guards ?? []) {
+    const denial = guard(execution)
+    if (denial !== undefined) return denial
+  }
+  return undefined
+}
 const toolOf = (body, name) => body.tools.find(entry => entry.name === name)
 const results = []
 const check = (label, condition, detail) => results.push({ label, pass: Boolean(condition), detail })
@@ -1753,6 +1772,52 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
       JSON.stringify({ server: paused, pauseCalls: mcpPauseCalls, search: pausedSearch }),
     )
 
+    // A paused server has no registered definitions yet. Loading it must still
+    // remember the on-demand tools from its configured defaults, so they show
+    // up when the server registers its tools after reconnecting.
+    {
+      await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+        method: 'POST',
+        body: { server: 'gamma', tools: { 'mcp__gamma__x': 'on-demand' } },
+      })
+      const savedDefs = new Map(gammaNames.map(name => [name, defs.get(name)]))
+      for (const name of gammaNames) defs.delete(name)
+      createAgent('MCP_PAUSED_LOAD', 'standard')
+      scopeEvents['agent/created']({ agent: agents.get('MCP_PAUSED_LOAD') })
+      const pausedLoad = await tm.execute({ action: 'load', servers: ['gamma'] }, {
+        agent: agents.get('MCP_PAUSED_LOAD'),
+      })
+      const pausedSession = stateOf().sessions.MCP_PAUSED_LOAD
+      for (const [name, definition] of savedDefs) defs.set(name, definition)
+      handlers['tools/change']?.()
+      await new Promise(resolve => setTimeout(resolve, 30))
+      const pausedView = await view('MCP_PAUSED_LOAD')
+      check(
+        'loading a paused server remembers configured on-demand tools',
+        pausedLoad.ok === true && pausedLoad.servers?.[0]?.status === 'loaded' &&
+          pausedSession?.mcp?.gamma?.target === 'on' &&
+          pausedSession?.mcp?.gamma?.active === null &&
+          pausedSession?.loaded?.includes('mcp__gamma__x') === true &&
+          pausedSession?.loaded?.includes('mcp__gamma__y') === false &&
+          toolOf(pausedView, 'mcp__gamma__x')?.state === 'on-demand' &&
+          toolOf(pausedView, 'mcp__gamma__x')?.loaded === true &&
+          !denyOf('MCP_PAUSED_LOAD').includes('mcp__gamma__x') &&
+          toolOf(pausedView, 'mcp__gamma__y')?.state === 'resident',
+        JSON.stringify({
+          result: pausedLoad,
+          session: pausedSession,
+          tools: pausedView.tools?.filter(tool => tool.name.startsWith('mcp__gamma__')),
+          deny: denyOf('MCP_PAUSED_LOAD'),
+        }),
+      )
+      agents.delete('MCP_PAUSED_LOAD')
+      scopeEvents['agent/disposed']({ agent: { id: 'MCP_PAUSED_LOAD' } })
+      await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+        method: 'POST',
+        body: { server: 'gamma', tools: { 'mcp__gamma__x': null } },
+      })
+    }
+
     await invoke('/plugins/dsh-tools-limit/mcp-settings', {
       method: 'POST',
       body: { server: 'gamma', autoLoad: true },
@@ -2086,6 +2151,54 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   )
 }
 
+// 28c. A tool that reappears while still in the latest request header waits for compaction
+{
+  const name = 'cycle_header_tool'
+  const id = 'CYCLE_HEADER'
+  defs.set(name, { name, description: 'header cycle tool' })
+  handlers['tools/change']?.()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  createAgent(id, 'standard')
+  const agent = agents.get(id)
+  agent.session.requestHeader = () => ({ tools: [{ name }] })
+  scopeEvents['agent/created']({ agent })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const initial = await view(id)
+  defs.delete(name)
+  handlers['tools/change']?.()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const removed = toolOf(await view(id), name)
+  const knownAfterDelete = stateOf().sessions[id]?.knownTools ?? []
+  defs.set(name, { name, description: 'header cycle tool re-added' })
+  handlers['tools/change']?.()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const after = await view(id)
+  const afterTool = toolOf(after, name)
+  check(
+    'a tool reappearing in the latest request header waits for compaction',
+    toolOf(initial, name)?.pendingHide === true &&
+      removed === undefined &&
+      !knownAfterDelete.includes(name) &&
+      afterTool?.state === 'on-demand' &&
+      afterTool?.pendingHide === true &&
+      afterTool?.pendingNextRemove === false &&
+      after.pendingRemovals.includes(name) &&
+      !after.pendingNextRemovals.includes(name) &&
+      !denyOf(id).includes(name),
+    JSON.stringify({
+      initial: toolOf(initial, name),
+      removed: removed === undefined,
+      knownAfterDelete,
+      after: afterTool,
+      pending: after.pendingRemovals,
+      pendingNext: after.pendingNextRemovals,
+      deny: denyOf(id),
+    }),
+  )
+  agents.delete(id)
+  scopeEvents['agent/disposed']?.({ agent: { id } })
+}
+
 // 29. The plugin's own effect cleanup releases Toolbox-owned pauses
 {
   const realSetTimeout = globalThis.setTimeout
@@ -2130,6 +2243,324 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   } finally {
     globalThis.setTimeout = realSetTimeout
   }
+}
+
+// 30. Entering management reconciles a pre-existing conversation from its
+// latest request header: no immediate removals; disabled tools are guarded.
+{
+  await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: {
+      preset: 'entrybase',
+      tools: { web_fetch: 'off', web_search: 'on-demand', pwsh: 'off' },
+    },
+  })
+  createAgent('ENTRY', 'entrybase')
+  const agent = agents.get('ENTRY')
+  agent.session.requestHeader = () => ({
+    tools: [{ name: 'web_fetch' }, { name: 'web_search' }, { name: 'pwsh' }],
+  })
+  scopeEvents['agent/created']({ agent })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const v = await view('ENTRY')
+  check(
+    'pre-existing conversation keeps tools already in its request header',
+    !denyOf('ENTRY').includes('web_fetch') &&
+      !denyOf('ENTRY').includes('web_search') &&
+      !denyOf('ENTRY').includes('pwsh') &&
+      v.pendingRemovals.includes('web_fetch') &&
+      v.pendingRemovals.includes('web_search') &&
+      v.pendingRemovals.includes('pwsh'),
+    JSON.stringify({ deny: denyOf('ENTRY'), pending: v.pendingRemovals }),
+  )
+  const fetchGuard = guardDenialOf('ENTRY', 'web_fetch')
+  const searchGuard = guardDenialOf('ENTRY', 'web_search')
+  check(
+    'disabled in-context tool calls return a disabled error while on-demand tools stay callable',
+    typeof fetchGuard === 'string' && /disabled/i.test(fetchGuard) &&
+      guardDenialOf('ENTRY', 'pwsh') !== undefined &&
+      searchGuard === undefined,
+    JSON.stringify({ fetchGuard, searchGuard }),
+  )
+  const preExecute = handlers['tools/pre-execute']
+  const preExecuteOptions = listenerOptions['tools/pre-execute']
+  let approvalCalls = 0
+  const approvalAsk = () => {
+    approvalCalls += 1
+    return Promise.resolve({ kind: 'ask', reason: 'needs user approval' })
+  }
+  const preExecuteDecision = typeof preExecute === 'function'
+    ? await preExecute({ name: 'web_fetch', agent: agents.get('ENTRY') }, approvalAsk)
+    : undefined
+  check(
+    'a disabled in-context tool is denied before any approval prompt',
+    (preExecuteOptions === true || preExecuteOptions?.prepend === true) &&
+      preExecuteDecision?.kind === 'deny' &&
+      preExecuteDecision.reason === fetchGuard &&
+      approvalCalls === 0,
+    JSON.stringify({ options: preExecuteOptions, decision: preExecuteDecision, approvalCalls }),
+  )
+  approvalCalls = 0
+  const delegatedDecision = typeof preExecute === 'function'
+    ? await preExecute({ name: 'read', agent: agents.get('ENTRY') }, approvalAsk)
+    : undefined
+  check(
+    'the pre-execute gate still delegates unrelated tools to later approval policy',
+    delegatedDecision?.kind === 'ask' && approvalCalls === 1,
+    JSON.stringify({ decision: delegatedDecision, approvalCalls }),
+  )
+  emit('session/event', 'ENTRY', { type: 'compaction/end', data: {} })
+  check(
+    'successful compaction applies the baseline removals and releases the enabled guards',
+    ['pwsh', 'web_fetch', 'web_search'].every(name => denyOf('ENTRY').includes(name)) &&
+      guardDenialOf('ENTRY', 'web_fetch') === undefined &&
+      guardDenialOf('ENTRY', 'pwsh') === undefined &&
+      (await view('ENTRY')).pendingRemovals.length === 0,
+    JSON.stringify({ deny: denyOf('ENTRY'), pending: (await view('ENTRY')).pendingRemovals }),
+  )
+  let afterApprovalCalls = 0
+  const afterCompactionDecision = typeof preExecute === 'function'
+    ? await preExecute({ name: 'web_fetch', agent: agents.get('ENTRY') }, () => {
+      afterApprovalCalls += 1
+      return Promise.resolve({ kind: 'ask' })
+    })
+    : undefined
+  check(
+    'the pre-execute gate stops denying once compaction clears the pending set',
+    afterCompactionDecision?.kind === 'ask' && afterApprovalCalls === 1,
+    JSON.stringify({ decision: afterCompactionDecision, approvalCalls: afterApprovalCalls }),
+  )
+}
+
+// 31. The session dynamic-mode switch enters dynamic mode safely and persists
+// only that session's dynamic bit.
+{
+  await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: {
+      preset: 'slow',
+      tools: { web_fetch: 'off', web_search: 'on-demand' },
+    },
+  })
+  createAgent('DYNENTRY', 'slow')
+  const agent = agents.get('DYNENTRY')
+  agent.session.requestHeader = () => ({
+    tools: [{ name: 'web_fetch' }, { name: 'web_search' }],
+  })
+  scopeEvents['agent/created']({ agent })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const before = await view('DYNENTRY')
+  check(
+    'a dynamic-off session starts with its on-demand tools resident',
+    before.dynamic === false &&
+      !denyOf('DYNENTRY').includes('web_search') &&
+      denyOf('DYNENTRY').includes('web_fetch') === false,
+    JSON.stringify({ dynamic: before.dynamic, deny: denyOf('DYNENTRY') }),
+  )
+  const toggled = await invoke('/plugins/dsh-tools-limit/dynamic', {
+    method: 'POST',
+    body: { session: 'DYNENTRY', dynamic: true },
+  })
+  const after = await view('DYNENTRY')
+  check(
+    'the session dynamic switch defers removals of tools already in context',
+    toggled.status === 200 && toggled.body.dynamic === true &&
+      after.dynamic === true &&
+      stateOf().sessions.DYNENTRY.snapshot.dynamic === true &&
+      !denyOf('DYNENTRY').includes('web_search') &&
+      !denyOf('DYNENTRY').includes('web_fetch') &&
+      after.pendingRemovals.includes('web_search') &&
+      after.pendingRemovals.includes('web_fetch') &&
+      guardDenialOf('DYNENTRY', 'web_fetch') !== undefined &&
+      guardDenialOf('DYNENTRY', 'web_search') === undefined,
+    JSON.stringify({
+      status: toggled.status,
+      dynamic: after.dynamic,
+      deny: denyOf('DYNENTRY'),
+      pending: after.pendingRemovals,
+    }),
+  )
+}
+
+// 32. A compaction reset does not survive a request that happened while the
+// plugin was not listening; the next entry must use the new header baseline.
+{
+  const ctxPreset = 'ctxreset'
+  const lateName = 'late_tool'
+  await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: {
+      preset: ctxPreset,
+      tools: { [lateName]: 'off' },
+      dynamicPresets: { [ctxPreset]: false },
+    },
+  })
+  let headerSeq = 10
+  let headerTools = [{ name: 'pwsh' }]
+  createAgent('CTXRESET', ctxPreset)
+  const agent = agents.get('CTXRESET')
+  agent.session.requestHeader = () => ({ tools: headerTools })
+  agent.session.readonlyView = () => ({
+    getState: key => key === 'toolHistory'
+      ? { value: { headers: { seq: headerSeq } }, meta: { seq: headerSeq, error: false } }
+      : undefined,
+  })
+  scopeEvents['agent/created']({ agent })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  emit('session/event', 'CTXRESET', { type: 'compaction/end', data: {} })
+  const afterCompaction = stateOf().sessions.CTXRESET
+  check(
+    'successful compaction records the latest request-header sequence',
+    afterCompaction.contextReset === true && afterCompaction.contextResetHeaderSeq === 10,
+    JSON.stringify({ reset: afterCompaction.contextReset, seq: afterCompaction.contextResetHeaderSeq }),
+  )
+
+  defs.set(lateName, { name: lateName, description: 'registered while the plugin was not listening' })
+  headerTools = [{ name: 'pwsh' }, { name: lateName }]
+  headerSeq = 20
+  const toggle = await invoke('/plugins/dsh-tools-limit/dynamic', {
+    method: 'POST',
+    body: { session: 'CTXRESET', dynamic: true },
+  })
+  const afterEntry = await view('CTXRESET')
+  const stored = stateOf().sessions.CTXRESET
+  check(
+    'a header logged while the plugin was offline clears the stale context reset',
+    toggle.status === 200 &&
+      stored.contextReset !== true &&
+      stored.contextResetHeaderSeq === undefined &&
+      !denyOf('CTXRESET').includes(lateName) &&
+      afterEntry.pendingRemovals.includes(lateName) &&
+      guardDenialOf('CTXRESET', lateName) !== undefined,
+    JSON.stringify({
+      status: toggle.status,
+      reset: stored.contextReset,
+      seq: stored.contextResetHeaderSeq,
+      deny: denyOf('CTXRESET'),
+      pending: afterEntry.pendingRemovals,
+      guard: guardDenialOf('CTXRESET', lateName),
+    }),
+  )
+}
+
+// 33. Auto-stop reports a missing pause API without the retired host-patch instruction
+{
+  const originalManager = services.mcpManager
+  try {
+    services.mcpManager = {
+      inventory: mcpManagerStub.inventory,
+      config: mcpManagerStub.config,
+    }
+    const beforeStop = stateOf().mcp?.servers?.gamma?.autoStopMinutes
+    const blocked = await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+      method: 'POST',
+      body: { server: 'gamma', autoStopMinutes: 1 },
+    })
+    check(
+      'auto-stop without the MCP pause API explains the missing host capability',
+      blocked.status === 400 &&
+        blocked.body?.ok === false &&
+        blocked.body.error.includes('pause API') &&
+        !blocked.body.error.includes('host patch') &&
+        stateOf().mcp?.servers?.gamma?.autoStopMinutes === beforeStop,
+      JSON.stringify({ status: blocked.status, body: blocked.body, gamma: stateOf().mcp?.servers?.gamma }),
+    )
+  } finally {
+    services.mcpManager = originalManager
+  }
+}
+
+// 34. entryState survives agent disposal so a rebuilt same-id Agent keeps an applied deny
+{
+  const id = 'REBUILD'
+  const name = 'web_fetch'
+  createAgent(id, 'standard')
+  const first = agents.get(id)
+  first.session.requestHeader = () => ({ tools: [{ name }] })
+  scopeEvents['agent/created']({ agent: first })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: id, tools: { [name]: 'off' }, immediate: true },
+  })
+  const applied = denyOf(id).includes(name)
+  agents.delete(id)
+  scopeEvents['agent/disposed']({ agent: { id } })
+  createAgent(id, 'standard')
+  const rebuilt = agents.get(id)
+  rebuilt.session.requestHeader = () => ({ tools: [{ name }] })
+  scopeEvents['agent/created']({ agent: rebuilt })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const after = await view(id)
+  check(
+    'a rebuilt same-session Agent keeps an applied deny instead of re-entering the baseline',
+    applied === true &&
+      denyOf(id).includes(name) &&
+      after.pendingNextRemovals.includes(name),
+    JSON.stringify({ applied, deny: denyOf(id), pendingNext: after.pendingNextRemovals }),
+  )
+  agents.delete(id)
+  scopeEvents['agent/disposed']({ agent: { id } })
+}
+
+// 35. A tool restricted by another plugin is not listed in this session's Toolbox
+{
+  const id = 'EXTMASK'
+  const name = 'web_fetch'
+  createAgent(id, 'standard')
+  const agent = agents.get(id)
+  agent.session.requestHeader = () => ({ tools: [{ name }] })
+  scopeEvents['agent/created']({ agent })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: id, tools: { [name]: 'resident' }, immediate: true },
+  })
+  const listed = toolOf(await view(id), name)
+  const ownDenied = stateOf().sessions[id]?.appliedDeny ?? []
+  const before = {
+    listed: listed !== undefined,
+    state: listed?.state,
+    ownDenied: ownDenied.includes(name),
+  }
+  agent._externalDeny.add(name)
+  const masked = (await invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: id },
+  })).body
+  check(
+    'a tool masked by another plugin is not listed in the session Toolbox',
+    before.listed && before.state === 'resident' && before.ownDenied === false &&
+      toolOf(masked, name) === undefined &&
+      !masked.pendingLoads.includes(name) &&
+      !masked.pendingRemovals.includes(name) &&
+      !masked.pendingNextRemovals.includes(name) &&
+      !(stateOf().sessions[id]?.appliedDeny ?? []).includes(name),
+    JSON.stringify({
+      before,
+      tool: toolOf(masked, name),
+      pendingLoads: masked.pendingLoads,
+      pendingRemovals: masked.pendingRemovals,
+      pendingNextRemovals: masked.pendingNextRemovals,
+      appliedDeny: stateOf().sessions[id]?.appliedDeny ?? [],
+    }),
+  )
+  agent._externalDeny.delete(name)
+  const restored = toolOf((await invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: id },
+  })).body, name)
+  check(
+    'the tool returns when the external mask is removed',
+    restored?.state === 'resident' &&
+      !(stateOf().sessions[id]?.appliedDeny ?? []).includes(name),
+    JSON.stringify({
+      tool: restored,
+      appliedDeny: stateOf().sessions[id]?.appliedDeny ?? [],
+    }),
+  )
+  agents.delete(id)
+  scopeEvents['agent/disposed']({ agent: { id } })
 }
 
 const failed = results.filter(item => !item.pass)

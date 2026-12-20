@@ -6,8 +6,12 @@ const here = dirname(fileURLToPath(import.meta.url))
 const files = [
   'host-harness.mjs',
   'host-defaults.mjs',
+  'host-robustness.mjs',
+  'real-contracts.mjs',
+  'mcp-compat.mjs',
   'client-keys.mjs',
   'client-smoke.mjs',
+  'client-contract.mjs',
   'client-render.mjs',
 ]
 

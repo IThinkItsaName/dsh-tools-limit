@@ -10,6 +10,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const libDir = join(here, '..', 'lib')
 const scratchRoot = mkdtempSync(join(tmpdir(), 'dsh-tools-limit-host-'))
 const scratch = name => join(scratchRoot, name)
+const cacheStubUrl = pathToFileURL(join(here, 'cache-stub.mjs')).href
 
 const source = readFileSync(join(libDir, 'index.js'), 'utf8')
   .replace("import z from '@deepseek-ai/schemastery'", `
@@ -19,10 +20,14 @@ const z = { string() { return chain() }, object(value) { return value } }`)
   .replace("import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'", `
 const scopeOf = ctx => ctx?.__scopeKey
 const scopeParentOf = key => key?.__scopeParent`)
+  .replace("import { isAgentLoopRequest, projectToolUpdates } from '@deepseek-ai/dsh-llm'", `import { isAgentLoopRequest, projectToolUpdates } from '${cacheStubUrl}'`)
 
 writeFileSync(scratch('ts-under-test.mjs'), source)
 copyFileSync(join(libDir, 'mcp-pause-compat.js'), scratch('mcp-pause-compat.js'))
+copyFileSync(join(libDir, 'state-paths.js'), scratch('state-paths.js'))
+copyFileSync(join(libDir, 'zstd-frames.js'), scratch('zstd-frames.js'))
 const mod = await import(pathToFileURL(scratch('ts-under-test.mjs')).href)
+const cacheStub = await import(cacheStubUrl)
 
 const stateFile = scratch('ts-state.json')
 rmSync(stateFile, { force: true })
@@ -62,6 +67,7 @@ const mcpPauseCalls = []
 const mcpReleaseCalls = []
 const configEntries = []
 let mcpConfigServers = {}
+let toolUpdateMode = 'addition-only'
 
 const mcpPausedForTool = name => [...mcpLeases].some(([server, leases]) =>
   leases.size > 0 && name.startsWith(`mcp__${server}__`))
@@ -99,6 +105,7 @@ function createAgent (id, preset) {
   const deny = new Set()
   const externalDeny = new Set()
   const guards = new Set()
+  const own = new Set()
   const api = {
     restrict ({ deny: list }) {
       deny.clear()
@@ -112,14 +119,15 @@ function createAgent (id, preset) {
     },
     getAll () {
       return [...defs.values()].filter(def =>
-        !deny.has(def.name) && !externalDeny.has(def.name) && !mcpPausedForTool(def.name))
+        (!deny.has(def.name) || own.has(def.name)) && !externalDeny.has(def.name) && !mcpPausedForTool(def.name))
     },
   }
   const agent = {
     id,
     session: { preset },
-    ctx: { tools: api, __scopeKey: { __scopeParent: presetScope(preset) } },
+    ctx: { tools: api, __scopeKey: { __scopeParent: presetScope(preset), __native: own } },
     _deny: deny,
+    _own: own,
     _externalDeny: externalDeny,
     _guards: guards,
   }
@@ -265,6 +273,11 @@ const services = {
   },
   pluginManager: {
     listBundles: async () => pluginBundles,
+  },
+  llm: {
+    async resolveModelInfo (provider, model) {
+      return { provider, id: model, name: model, ...(toolUpdateMode === undefined ? {} : { toolUpdate: toolUpdateMode }) }
+    },
   },
   mcpManager: mcpManagerStub,
   configEditor: configEditorStub,
@@ -539,7 +552,7 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
 
 // 11. special presets: never configurable, sessions left as if the plugin were absent
 {
-  check('state is version 12 after load', stateOf().version === 12, String(stateOf().version))
+  check('state is version 13 after load', stateOf().version === 13, String(stateOf().version))
   check('excluded preset config dropped on load', !Object.hasOwn(stateOf().presets, 'ptc') && !Object.hasOwn(stateOf().presets, 'chat') && !Object.hasOwn(stateOf().presets, 'minimal') && !Object.hasOwn(stateOf().dynamic.presets, 'ptc') && !Object.hasOwn(stateOf().dynamic.presets, 'chat') && !Object.hasOwn(stateOf().dynamic.presets, 'minimal'), JSON.stringify({ presets: Object.keys(stateOf().presets), dynamic: stateOf().dynamic.presets }))
 
   await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { preset: 'ptc', tools: { pwsh: 'off' } } })
@@ -1312,7 +1325,6 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     JSON.stringify({ general: searchGeneral.total }),
   )
 
-  await invoke('/plugins/dsh-tools-limit/mcp-settings', { method: 'POST', body: { loadLimit: 2 } })
   createAgent('MCP_LOAD', 'standard')
   scopeEvents['agent/created']({ agent: agents.get('MCP_LOAD') })
   const loadExec = { agent: agents.get('MCP_LOAD') }
@@ -1343,17 +1355,15 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   const alphaView = await view('MCP_LOAD')
   const serverView = alphaView.mcpServers?.find(server => server.name === 'alpha')
   check(
-    'session view reports server targets, counts, load limit and consumers',
-    alphaView.loadLimit === 2 && alphaView.loadLimitOverride === false &&
-      serverView?.session?.target === 'on' &&
+    'session view reports server targets, counts and consumers',
+    serverView?.session?.target === 'on' &&
       serverView?.loadedCount === 6 && serverView?.toolCount === 8 &&
       serverView?.consumerCount === 1,
     JSON.stringify({ view: alphaView, server: serverView }),
   )
   check(
     'auto-stop is off by default and no pause was acquired',
-    stateOf().defaults.loadLimit === 2 &&
-      stateOf().mcp?.servers?.alpha?.autoStopMinutes === 0 &&
+    stateOf().mcp?.servers?.alpha?.autoStopMinutes === 0 &&
       mcpPauseCalls.length === 0,
     JSON.stringify({ pauseCalls: mcpPauseCalls }),
   )
@@ -1471,9 +1481,10 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   })
 }
 
-// 21. Per-load tool-name cap, session override, and model server-unload permission
+// 21. Named-tool loads are uncapped; old load-limit endpoints are rejected;
+//     model server-unload permission still applies.
 {
-  const betaNames = ['b1', 'b2', 'b3', 'b4'].map(suffix => `mcp__beta__${suffix}`)
+  const betaNames = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8'].map(suffix => `mcp__beta__${suffix}`)
   for (const name of betaNames) defs.set(name, { name, description: name.replace('mcp__beta__', 'beta tool ') })
   upsertMcpRow('beta', {
     toolLoading: 'eager',
@@ -1493,50 +1504,32 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   })
   const tm = [...defs.values()].find(def => def.name === 'tools_manager')
 
-  createAgent('MCP_LIMIT_A', 'standard')
-  scopeEvents['agent/created']({ agent: agents.get('MCP_LIMIT_A') })
-  const limited = await tm.execute({ action: 'load', names: [betaNames[0], betaNames[1], betaNames[2]] }, {
-    agent: agents.get('MCP_LIMIT_A'),
+  createAgent('MCP_NAMES_A', 'standard')
+  scopeEvents['agent/created']({ agent: agents.get('MCP_NAMES_A') })
+  const uncapped = await tm.execute({ action: 'load', names: betaNames }, {
+    agent: agents.get('MCP_NAMES_A'),
   })
-  const limitState = stateOf().sessions.MCP_LIMIT_A
+  const namesState = stateOf().sessions.MCP_NAMES_A
   check(
-    'a global tool-name load limit caps only the named-tool call',
-    limited.ok === true && limited.results?.length === 2 && limited.limit === 2 &&
-      limited.truncated === true && JSON.stringify(limited.dropped) === JSON.stringify([betaNames[2]]) &&
-      JSON.stringify(limitState.mcp.beta.active) === JSON.stringify([betaNames[0], betaNames[1]]) &&
-      !denyOf('MCP_LIMIT_A').includes(betaNames[0]) &&
-      !denyOf('MCP_LIMIT_A').includes(betaNames[1]) &&
-      denyOf('MCP_LIMIT_A').includes(betaNames[2]),
-    JSON.stringify({ result: limited, active: limitState.mcp.beta, deny: denyOf('MCP_LIMIT_A') }),
+    'a named-tool load accepts more than the former default limit of five',
+    uncapped.ok === true && uncapped.results?.length === betaNames.length &&
+      uncapped.results.every(row => row.status === 'loaded') &&
+      !Object.hasOwn(uncapped, 'limit') && !Object.hasOwn(uncapped, 'truncated') && !Object.hasOwn(uncapped, 'dropped') &&
+      JSON.stringify([...(namesState.mcp.beta.active ?? [])].sort()) === JSON.stringify([...betaNames].sort()) &&
+      betaNames.every(name => namesState.loaded.includes(name) && !denyOf('MCP_NAMES_A').includes(name)),
+    JSON.stringify({ result: uncapped, active: namesState.mcp.beta, loaded: namesState.loaded, deny: denyOf('MCP_NAMES_A') }),
   )
 
-  createAgent('MCP_LIMIT_B', 'standard')
-  scopeEvents['agent/created']({ agent: agents.get('MCP_LIMIT_B') })
-  const overrideView = await invoke('/plugins/dsh-tools-limit/mcp-apply', {
+  const removedGlobal = await invoke('/plugins/dsh-tools-limit/mcp-settings', { method: 'POST', body: { loadLimit: 1 } })
+  const removedSession = await invoke('/plugins/dsh-tools-limit/mcp-apply', {
     method: 'POST',
-    body: { session: 'MCP_LIMIT_B', loadLimit: 1 },
-  })
-  const overridden = await tm.execute({ action: 'load', names: [betaNames[0], betaNames[1]] }, {
-    agent: agents.get('MCP_LIMIT_B'),
+    body: { session: 'MCP_NAMES_A', loadLimit: 1 },
   })
   check(
-    'a session load-limit override takes effect and is visible in the session view',
-    overrideView.status === 200 && overrideView.body.loadLimit === 1 &&
-      overrideView.body.loadLimitOverride === true &&
-      overridden.ok === true && overridden.results?.length === 1 && overridden.limit === 1 &&
-      JSON.stringify(stateOf().sessions.MCP_LIMIT_B.mcp.beta.active) === JSON.stringify([betaNames[0]]) &&
-      denyOf('MCP_LIMIT_B').includes(betaNames[1]),
-    JSON.stringify({ view: overrideView.body.loadLimit, override: overrideView.body.loadLimitOverride, result: overridden }),
-  )
-  const useGlobal = await invoke('/plugins/dsh-tools-limit/mcp-apply', {
-    method: 'POST',
-    body: { session: 'MCP_LIMIT_B', loadLimit: null },
-  })
-  check(
-    'clearing the session override restores the global load limit',
-    useGlobal.status === 200 && useGlobal.body.loadLimit === 2 &&
-      useGlobal.body.loadLimitOverride === false,
-    JSON.stringify({ limit: useGlobal.body.loadLimit, override: useGlobal.body.loadLimitOverride }),
+    'the removed global and session load-limit settings are rejected',
+    removedGlobal.status === 400 && String(removedGlobal.body?.error ?? '').includes('loadLimit has been removed') &&
+      removedSession.status === 400 && String(removedSession.body?.error ?? '').includes('loadLimit has been removed'),
+    JSON.stringify({ global: removedGlobal, session: removedSession }),
   )
 
   createAgent('MCP_MODEL', 'standard')
@@ -2561,6 +2554,87 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   )
   agents.delete(id)
   scopeEvents['agent/disposed']({ agent: { id } })
+}
+
+// 36. A tool in the Agent's own scope is unmanageable: Toolbox must stop
+// denying it and must not report pending load/hide states for it.
+{
+  defs.set('cua_run_code', { name: 'cua_run_code', description: 'CUA program tool' })
+  const id = 'OWNTOOL'
+  createAgent(id, 'standard')
+  const agent = agents.get(id)
+  agent._own.add('cua_run_code')
+  agent.session.requestHeader = () => ({ tools: [{ name: 'cua_run_code' }, { name: 'read' }, { name: 'pwsh' }] })
+  scopeEvents['agent/created']({ agent })
+  await new Promise(resolve => setTimeout(resolve, 0))
+
+  const initial = await view(id)
+  const initialEntry = toolOf(initial, 'cua_run_code')
+  check(
+    'Agent-own tool is listed as unmanageable and resident without pending state',
+    initialEntry?.unmanageable === true &&
+      initialEntry?.state === 'resident' &&
+      !initial.pendingLoads.includes('cua_run_code') &&
+      !initial.pendingRemovals.includes('cua_run_code') &&
+      !initial.pendingNextRemovals.includes('cua_run_code') &&
+      !denyOf(id).includes('cua_run_code'),
+    JSON.stringify({
+      entry: initialEntry,
+      pendingLoads: initial.pendingLoads,
+      pendingRemovals: initial.pendingRemovals,
+      pendingNextRemovals: initial.pendingNextRemovals,
+      deny: denyOf(id),
+    }),
+  )
+
+  const asked = await invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: id, tools: { cua_run_code: 'on-demand' }, immediate: true },
+  })
+  const askedEntry = toolOf(asked.body, 'cua_run_code')
+  check(
+    'a session policy write cannot make an Agent-own tool on-demand',
+    askedEntry?.state === 'resident' &&
+      askedEntry?.unmanageable === true &&
+      !(stateOf().sessions[id]?.appliedDeny ?? []).includes('cua_run_code') &&
+      !denyOf(id).includes('cua_run_code') &&
+      !asked.body.pendingNextRemovals.includes('cua_run_code'),
+    JSON.stringify({
+      entry: askedEntry,
+      appliedDeny: stateOf().sessions[id]?.appliedDeny ?? [],
+      deny: denyOf(id),
+      pendingNextRemovals: asked.body.pendingNextRemovals,
+    }),
+  )
+
+  const overview = (await invoke('/plugins/dsh-tools-limit/overview')).body
+  check(
+    'the overview marks the Agent-own tool as unmanageable',
+    toolOf(overview, 'cua_run_code')?.unmanageable === true &&
+      toolOf(overview, 'pwsh')?.unmanageable === false,
+    JSON.stringify(overview.tools?.filter(entry => entry.name === 'cua_run_code' || entry.name === 'pwsh')),
+  )
+
+  await invoke('/plugins/dsh-tools-limit/model-state', {
+    method: 'POST',
+    body: { session: id, allowModelState: true },
+  })
+  const tm = [...defs.values()].find(def => def.name === 'tools_manager')
+  const search = await tm.execute({ action: 'search', query: 'cua' }, { agent })
+  const load = await tm.execute({ action: 'load', names: ['cua_run_code'] }, { agent })
+  const modelSet = await tm.execute({ action: 'set', tools: { cua_run_code: 'on-demand' } }, { agent })
+  check(
+    'tools_manager search reports unmanageable; load and set are rejected',
+    search.results?.some(row => row.name === 'cua_run_code' && row.unmanageable === true) === true &&
+      load.results?.some(row => row.name === 'cua_run_code' && row.status === 'not-available') === true &&
+      modelSet.ok === false && String(modelSet.error).includes('fixed tool'),
+    JSON.stringify({ search: search.results, load: load.results, modelSet }),
+  )
+
+  agent._own.delete('cua_run_code')
+  agents.delete(id)
+  scopeEvents['agent/disposed']({ agent: { id } })
+  defs.delete('cua_run_code')
 }
 
 const failed = results.filter(item => !item.pass)

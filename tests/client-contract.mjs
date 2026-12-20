@@ -1,0 +1,184 @@
+// Contract tests for the client's host-independent controls and its
+// request/draft guards. The source is loaded with the same module-loader
+// wrapper the browser uses, with a deliberately test-only hook surface.
+import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const root = join(here, '..')
+const scratchRoot = fs.mkdtempSync(join(tmpdir(), 'dsh-tools-limit-contract-'))
+const fixture = join(scratchRoot, 'dsh-client-contract-under-test.mjs')
+const source = fs.readFileSync(join(root, 'lib', 'client.js'), 'utf8')
+fs.writeFileSync(fixture, source)
+
+let captured = null
+globalThis.__DSH_TOOLS_LIMIT_TEST__ = true
+globalThis.window = { __ModuleLoader__: { load (def) { captured = def } } }
+await import(pathToFileURL(fixture).href)
+
+const React = {
+  createElement () { return null },
+  useState (value) { return [typeof value === 'function' ? value() : value, () => {}] },
+  useRef (value) { return { current: value } },
+  useEffect () {},
+  useCallback (fn) { return fn },
+  useMemo (fn) { return fn() },
+}
+const exported = captured.factory((name) => {
+  if (name === 'react') return React
+  if (name === 'react-dom') return { createPortal: (node) => node }
+  throw new Error('unexpected require ' + name)
+})
+const testing = exported.__testing
+
+let failures = 0
+function test (name, fn) {
+  try {
+    fn()
+    console.log('PASS  ' + name)
+  } catch (error) {
+    failures += 1
+    console.log('FAIL  ' + name + '\n' + String(error?.stack ?? error))
+  }
+}
+function assert (condition, message) {
+  if (!condition) throw new Error(message)
+}
+
+test('source no longer requires the host primitives package', () => {
+  assert(!source.includes("require('@deepseek-ai/dsh-client-ui-primitives')"), 'client still requires ui-primitives')
+  const manifest = JSON.parse(fs.readFileSync(join(root, 'package.json'), 'utf8'))
+  assert(manifest.dependencies?.['@deepseek-ai/dsh-client-ui-primitives'] === undefined, 'dependency still present')
+  assert(manifest.peerDependencies?.['@deepseek-ai/dsh-client-ui-primitives'] === undefined, 'peer dependency still present')
+  assert(!(manifest.dsh?.client?.inject ?? []).includes('@deepseek-ai/dsh-client-ui-primitives'), 'client inject still lists ui-primitives')
+})
+
+test('source no longer queries or targets host-owned DOM', () => {
+  assert(!source.includes('document.querySelector'), 'document.querySelector remains')
+  assert(!source.includes('data-conversation-content'), 'host conversation DOM selector remains')
+  assert(!source.includes("data-conversation-region"), 'host conversation region selector remains')
+})
+
+test('MCP draft survives a server refresh while it is dirty', () => {
+  const server = {
+    name: 'demo',
+    managed: false,
+    autoLoad: false,
+    autoStopMinutes: 0,
+    selected: null,
+    tools: [{ name: 'mcp__demo__ping', state: 'resident' }],
+  }
+  const draft = {
+    managed: true,
+    autoLoad: false,
+    autoStop: '0',
+    selected: null,
+    tools: {},
+  }
+  assert(testing.nextMcpDraft(server, draft, true) === draft, 'dirty draft was replaced')
+  const refreshed = testing.nextMcpDraft(server, draft, false)
+  assert(refreshed !== draft, 'clean draft was not refreshed')
+  assert(refreshed.managed === false, 'clean draft did not adopt the refreshed server')
+})
+
+test('MCP draft comparison reports the expected save patch', () => {
+  const server = {
+    name: 'demo',
+    managed: false,
+    autoLoad: false,
+    autoStopMinutes: 0,
+    selected: null,
+    tools: [],
+  }
+  const patch = testing.mcpServerPatch(server, {
+    managed: true,
+    autoLoad: true,
+    autoStop: '15',
+    selected: [],
+    tools: {},
+  }).patch
+  assert(patch.managed === true, 'managed change missing')
+  assert(patch.autoLoad === true, 'autoLoad change missing')
+  assert(patch.autoStopMinutes === 15, 'autoStop change missing')
+  assert(Array.isArray(patch.selected) && patch.selected.length === 0, 'selected change missing')
+  assert(testing.mcpServerPatch(server, {
+    managed: false,
+    autoLoad: false,
+    autoStop: '-1',
+    selected: null,
+    tools: {},
+  }).error === 'autoStop', 'invalid autoStop was accepted')
+})
+
+test('request gate advances sequence and aborts superseded reads', () => {
+  const gate = testing.createApiGate()
+  const first = gate.beginRead()
+  assert(gate.isCurrent(first.id), 'first read is not current')
+  assert(first.signal.aborted === false, 'first read aborted immediately')
+  const second = gate.beginRead()
+  assert(first.signal.aborted === true, 'superseded read was not aborted')
+  assert(!gate.isCurrent(first.id), 'superseded read still current')
+  assert(gate.isCurrent(second.id), 'second read is not current')
+  const write = gate.beginWrite()
+  assert(second.signal.aborted === true, 'write did not abort the pending read')
+  assert(!gate.isCurrent(second.id), 'read survived a newer write')
+  assert(gate.isCurrent(write.id), 'write is not current')
+  gate.dispose()
+  assert(!gate.isCurrent(write.id), 'dispose did not invalidate the last write')
+})
+
+test('every client POST is guarded by a write gate', () => {
+  const lines = source.split(/\r?\n/)
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!lines[index].includes("method: 'POST'")) continue
+    const context = lines.slice(Math.max(0, index - 20), index + 1).join('\n')
+    assert(context.includes('beginWrite()'), 'ungated POST near line ' + (index + 1))
+  }
+})
+
+test('modal Tab target handles container focus and both wrap edges', () => {
+  const first = { name: 'first', closest: () => null }
+  const middle = { name: 'middle', closest: () => null }
+  const last = { name: 'last', closest: () => null }
+  const hidden = { name: 'hidden', closest: () => ({ inert: true }) }
+  const items = [hidden, first, middle, last]
+  const dialog = {
+    querySelectorAll: () => items,
+    contains: element => element === dialog || items.includes(element),
+    focus () {},
+  }
+  assert(testing.modalTabTarget(dialog, dialog, false) === first, 'Tab from the container did not enter at the first control')
+  assert(testing.modalTabTarget(dialog, dialog, true) === last, 'Shift+Tab from the container did not enter at the last control')
+  assert(testing.modalTabTarget(dialog, last, false) === first, 'Tab from the last control did not wrap')
+  assert(testing.modalTabTarget(dialog, first, true) === last, 'Shift+Tab from the first control did not wrap')
+  assert(testing.modalTabTarget(dialog, middle, false) === null, 'Tab from a middle control was intercepted')
+  assert(testing.modalTabTarget({ querySelectorAll: () => [], contains: () => true }, null, false) !== null, 'empty dialog had no Tab target')
+})
+
+test('settings draft cache clears the discarded tab only', () => {
+  const cache = testing.settingsDraftCache
+  cache.tab = 'presets'
+  cache.presets = { scope: 'standard', draft: { read: 'off' } }
+  cache.rules = { mode: 'suggest' }
+  cache.data = { rebuild: true, onStart: true }
+  cache.mcp.set('demo', { managed: true })
+  testing.clearSettingsDraft('presets')
+  assert(cache.presets === null, 'preset draft was not discarded')
+  assert(cache.rules !== null && cache.data !== null && cache.mcp.size === 1, 'another tab draft was cleared')
+  testing.clearSettingsDraft('mcp')
+  assert(cache.mcp.size === 0, 'MCP drafts were not discarded')
+  testing.clearSettingsDraft('rules')
+  testing.clearSettingsDraft('data')
+  assert(cache.rules === null && cache.data === null, 'rules/data drafts were not discarded')
+})
+
+console.log('')
+if (failures > 0) {
+  console.log(failures + ' client contract test(s) FAILED')
+  process.exitCode = 1
+} else {
+  console.log('ALL CLIENT CONTRACT TESTS PASSED')
+}
+fs.rmSync(scratchRoot, { recursive: true, force: true })

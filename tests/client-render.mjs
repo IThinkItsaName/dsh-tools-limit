@@ -1,8 +1,8 @@
 // Offline render smoke test for the Toolbox client views.
 // No browser or real React needed: a tiny hook runtime feeds scripted state so
 // every tab and session mode is rendered once, catching reference errors in
-// the JSX tree. Only the official primitives are stubbed (they are supplied by
-// DSH at runtime); the components, dictionaries and helpers are the real ones.
+// the JSX tree. The plugin's own controls, dictionaries and helpers are the
+// real ones; only React is replaced by the tiny hook runtime.
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -34,50 +34,18 @@ function useState (initial) {
   return [value, () => {}]
 }
 
+function useRef (initial) {
+  return { current: initial }
+}
+
 const React = {
   createElement,
   useState,
+  useRef,
   useEffect () {},
   useCallback (fn) { return fn },
   useMemo (fn) { return fn() },
 }
-
-/* ----------------------------------------------------- primitive stubs */
-function Button (props) {
-  if (props.className === 'dts-restore') {
-    return createElement('button', {}, props.disabled === true ? '[restore-disabled]' : '[restore]')
-  }
-  return createElement('button', {}, props.children)
-}
-function Checkbox (props) { return createElement('label', {}, props.label) }
-function Input () { return createElement('input', {}) }
-function Menu (props) {
-  const rows = props.open === true ? (props.items ?? []).map(item => item.label) : null
-  return createElement('div', {}, props.anchor, rows)
-}
-function Modal (props) { return props.open === false ? null : createElement('div', {}, props.title, props.description, props.children, props.footer) }
-function Pill (props) {
-  const content = typeof props.children === 'string'
-    ? (props.active === true ? '●' : '○') + props.children
-    : props.children
-  return createElement('span', {}, content)
-}
-function SegmentedControl (props) { return createElement('div', {}, (props.options ?? []).map(option => option.label)) }
-function StateDot () { return null }
-function Switch (props) { return createElement('span', {}, props.label, props.checked === true ? '[on]' : '[off]') }
-function Tag (props) { return createElement('span', {}, props.children) }
-function DisclosureRow (props) { return createElement('div', {}, props.title, props.children) }
-function Icon () { return null }
-
-const primitives = { Button, Checkbox, DisclosureRow, Input, Menu, Modal, Pill, SegmentedControl, StateDot, Switch, Tag }
-for (const name of [
-  'IconAgentPresetOutlineRegular', 'IconCheckCircleOutlineRegular', 'IconClockOutlineRegular',
-  'IconCompactOutlineRegular', 'IconDataOutlineRegular', 'IconGaugeOutlineRegular', 'IconInfoOutlineRegular',
-  'IconPauseOutlineRegular', 'IconPlayOutlineRegular', 'IconRefreshOutlineRegular', 'IconSaveOutlineRegular',
-  'IconSearchOutlineRegular', 'IconSettingsOutlineRegular', 'IconShieldOutlineRegular',
-  'IconSlidersTwoOutlineRegular', 'IconSparkleRegular', 'IconWarningOutlineRegular',
-  'IconChevronDownOutlineRegular', 'IconChevronRightOutlineRegular',
-]) primitives[name] = Icon
 
 /* ----------------------------------------------------- module + registration */
 let dicts = null
@@ -95,7 +63,7 @@ const ctx = {
 }
 const exported = captured.factory((name) => {
   if (name === 'react') return React
-  if (name === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+  if (name === 'react-dom') return { createPortal: (node) => node }
   throw new Error('unexpected require ' + name)
 })
 exported.apply(ctx)
@@ -107,6 +75,7 @@ if (typeof SettingsCard !== 'function' || typeof ToolboxView !== 'function') {
 }
 
 const t = (key) => (dicts?.zh?.[key] ?? key)
+const enT = (key) => (dicts?.en?.[key] ?? key)
 
 /* ----------------------------------------------------- renderer */
 let collected = []
@@ -120,6 +89,23 @@ function renderNode (node) {
   const props = node.props ?? {}
   if (typeof type === 'string') {
     if (type === 'style' || type === 'input') return
+    const className = typeof props.className === 'string' ? props.className : ''
+    if (type === 'button' && props.role === 'switch') {
+      collected.push(String(props['aria-label'] ?? ''), props['aria-checked'] === true ? '[on]' : '[off]')
+      return
+    }
+    if (className.includes('dts-restore')) {
+      collected.push(props.disabled === true ? '[restore-disabled]' : '[restore]')
+    }
+    if (type === 'button' && (className.includes('dts-title-select') || className.includes('dts-select'))
+      && typeof props['aria-label'] === 'string') {
+      collected.push(props['aria-label'])
+    }
+    if (className.includes('dts-ctl-pill') && typeof props.children === 'string') {
+      const active = className.includes('dts-ctl-pill-active') || props['aria-pressed'] === true
+      collected.push((active ? '●' : '○') + props.children)
+      return
+    }
     renderNode(props.children)
     return
   }
@@ -174,7 +160,7 @@ const rawData = {
   ok: true,
   enabled: true,
   dynamic: { default: false, presets: {} },
-  defaults: { unlisted: 'resident', allowModelState: false, loadLimit: 7 },
+  defaults: { unlisted: 'resident', allowModelState: false },
   rules: { mode: 'suggest', n: 3, turnN: 0, minCalls: 5, windowDays: 7, idleDays: 30 },
   recount: { scope: 'all', rebuildCompactCount: true, onStart: true },
   lastRecount: { at: Date.now(), scope: 'all', sessions: 3, calls: 42, ms: 2040 },
@@ -321,8 +307,6 @@ const sessionData = {
   totals: {},
   presetsConfig: { standard: { web_fetch: 'off' } },
   defaults: { unlisted: 'resident' },
-  loadLimit: 7,
-  loadLimitOverride: false,
   mcpPauseSupported: true,
   mcpServers: [
     {
@@ -367,6 +351,29 @@ const sessionData = {
 }
 const specialData = { ...sessionData, preset: 'ptc', managed: false, dynamic: false, pendingRemovals: [], suggestions: null }
 const dynamicOffData = { ...sessionData, dynamic: false, pendingRemovals: [], suggestions: null, tools: sessionData.tools.map(tool => ({ ...tool, state: tool.state === 'off' ? 'off' : 'resident', loaded: false, pendingHide: false })) }
+const unmanageableSessionData = {
+  ...sessionData,
+  pendingRemovals: [],
+  suggestions: null,
+  tools: [
+    ...sessionData.tools,
+    {
+      name: 'cua_run_code',
+      description: 'Run a TypeScript CUA program.',
+      guidance: false,
+      protected: false,
+      unmanageable: true,
+      native: false,
+      state: 'resident',
+      loaded: false,
+      inContext: true,
+      dynamic: true,
+      pendingHide: false,
+      pendingLoad: false,
+      pendingNextRemove: false,
+    },
+  ],
+}
 
 const sourcePresetTools = [
   { name: 'alpha_official', description: '', guidance: false, protected: false, residentByDefault: false, official: true, experimental: false, source: '@deepseek-ai/dsh-tool-web' },
@@ -453,6 +460,7 @@ const bundleSessionData = {
 }
 
 const cardProps = { t, view: 'page' }
+const enCardProps = { t: enT, view: 'page' }
 const resolveZhText = text => typeof text === 'string'
   ? text
   : (text !== null && typeof text === 'object' ? (text.zh ?? text.en ?? '') : '')
@@ -655,6 +663,10 @@ test('session call frequency sits after tool tags and before state pills', Toolb
   ToolboxView: [sessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
 }, ['本会话 7 天 5 次'], ['pwsh', '预设内', '本会话 7 天 5 次', '●常驻', '○按需', '○禁用'])
 
+test('session shows an Agent-own tool as fixed and unmanageable', ToolboxView, { t, sessionId: 'session-1' }, {
+  ToolboxView: [unmanageableSessionData, false, null, '', 'all', false, true, {}, false, null, null, false, 'name', {}],
+}, ['固定 3 个（guidance / 受保护 / 不可管理）', 'cua_run_code', 'Agent 自有 · 无法隐藏', 'Toolbox 无法隐藏，按常驻显示'])
+
 test('session model state permission is off by default', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [sessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
 }, ['允许模型修改工具状态', '默认跟随设置页「策略 → 全局默认」', '允许模型修改工具状态 | [off]'])
@@ -784,10 +796,10 @@ test('session source groups can collapse', ToolboxView, { t, sessionId: 'session
 }, [], ['DSH 官方', 'vendor-x', 'vendor_tool'], ['alpha_official', 'beta_official'])
 
 /* ----------------------------------------------------- MCP settings */
-test('settings MCP tab shows load limit, localized server metadata and hints', SettingsCard, cardProps, {
+test('settings MCP tab shows localized server metadata and hints without a load limit', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'mcp', null, null, false, false],
 }, [
-  'MCP 服务器', '受管 1 / 共 2', '单次 load 的工具名上限', '默认 5', '保存上限',
+  'MCP 服务器', '受管 1 / 共 2',
   'demo', 'remote', '已连接', '连接失败', '已暂停', '已禁用',
   '传输 stdio', '加载方式 预加载', '加载方式 按需', '活跃会话 1', '活跃会话 3',
   '加载时包含的工具', '勾选决定加载此服务器时要拉取哪些工具', '由 Toolbox 管理', '保存服务器',
@@ -795,7 +807,7 @@ test('settings MCP tab shows load limit, localized server metadata and hints', S
   '工具选择与默认状态', '已选 2/2', '已选 1/2', '全选', '全不选',
   '回退默认状态', '显式覆盖仍然优先', '旧会话不会被追溯地自动加载', '自动停止默认关闭',
 ], [], [
-  '工具加载 eager', '工具加载 on-demand', '消费者',
+  '工具加载 eager', '工具加载 on-demand', '消费者', '单次 load 的工具名上限', '保存上限',
   'Ping the demo server.', 'Search remote.',
 ])
 
@@ -845,7 +857,7 @@ test('settings MCP tab with a manager and no servers shows a guided empty state'
   SettingsCard: [noMcpServersData, false, null, 'mcp', null, null, false, false],
 }, [
   'MCP 服务器', '暂无服务器', '暂时没有 MCP 服务器',
-  '在官方 MCP 管理器中添加并启用服务器后', '单次 load 的工具名上限',
+  '在官方 MCP 管理器中添加并启用服务器后',
 ])
 
 const noMcpPauseData = { ...rawData, mcpPauseSupported: false }
@@ -873,7 +885,7 @@ test('session default view focuses on tools and hides the MCP card', ToolboxView
 test('session MCP view hides the tools card and shows only MCP controls', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [sessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}, 'mcp'],
 }, [
-  '工具管理', 'MCP', 'MCP 服务器', '本会话单次加载上限', '刷新状态',
+  '工具管理', 'MCP', 'MCP 服务器', '刷新状态',
 ], null, ['允许模型修改工具状态', '只看有调用', '固定 2 个'])
 
 test('session view menu opens with the shared Menu items', ToolboxView, { t, sessionId: 'session-1' }, {
@@ -883,28 +895,27 @@ test('session view menu opens with the shared Menu items', ToolboxView, { t, ses
   '工具管理', '工具', 'MCP',
 ], null, ['MCP工具'])
 
-test('session MCP card shows localized statuses, targets and load limit', ToolboxView, { t, sessionId: 'session-1' }, {
+test('session MCP card shows localized statuses and targets', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [sessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}, 'mcp'],
 }, [
   'MCP 服务器', 'demo', 'pending', '已加载', '待压缩后移除',
   '已连接', '活跃会话 2',
-  '已暂停：开启即可恢复使用。', '本会话单次加载上限', '当前生效 7',
-  '跟随全局默认', '保存上限', '刷新状态',
+  '已暂停：开启即可恢复使用。', '刷新状态',
   '使用中 2 / 已加载 1 / 工具 3', '活跃会话 2',
   '在本会话加载此服务器的选中工具', '在下次成功压缩后移除此服务器的工具',
-], null, ['connected', '消费者', '使用全局默认'])
+], null, ['connected', '消费者', '使用全局默认', '本会话单次加载上限'])
 
-test('session MCP card shows a per-session load limit override', ToolboxView, { t, sessionId: 'session-1' }, {
+test('session MCP view ignores stale load-limit fields', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [{ ...sessionData, loadLimit: 9, loadLimitOverride: true }, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}, 'mcp'],
-}, ['本会话单次加载上限', '当前生效 9', '本会话覆盖', '使用全局默认'])
+}, ['MCP 服务器', '刷新状态'], null, ['本会话单次加载上限', '当前生效 9', '本会话覆盖', '使用全局默认'])
 
 const noMcpSessionData = { ...sessionData, mcpServers: [] }
-test('session MCP card shows a compact empty state with no managed servers', ToolboxView, { t, sessionId: 'session-1' }, {
+test('session MCP card shows a compact empty state with no load-limit field', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [noMcpSessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}, 'mcp'],
 }, [
-  'MCP 服务器', '本会话单次加载上限', '当前生效 7',
+  'MCP 服务器', '刷新状态',
   '没有由 Toolbox 托管的 MCP 服务器。', '在设置页的 MCP 分区开启托管后',
-], null, ['开启：在本会话加载此服务器的选中工具'])
+], null, ['开启：在本会话加载此服务器的选中工具', '本会话单次加载上限'])
 
 test('session MCP card marks an applied removal', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [{
@@ -920,6 +931,17 @@ test('session MCP card marks an applied removal', ToolboxView, { t, sessionId: '
 test('session special preset hides the MCP card', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [specialData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}, 'mcp'],
 }, ['特殊预设', '此预设不参与工具管理'], null, ['MCP 服务器', 'MCP'])
+
+test('settings overview renders in English', SettingsCard, enCardProps, {
+  SettingsCard: [rawData, false, null, 'overview', null, null, false, false],
+}, ['Toolbox', 'Overview', 'Policy', 'Rules', 'MCP', 'Data', 'Tools', 'Total calls', 'Last recount'])
+
+test('session view renders controls and states in English', ToolboxView, { t: enT, sessionId: 'session-1' }, {
+  ToolboxView: [sessionData, false, null, '', 'all', false, true, {}, false, null, null, false, 'name', {}],
+}, [
+  'Toolbox', 'Switch Toolbox view', 'Tools', 'Resident', 'On demand', 'Disabled',
+  'Only used', '2 fixed (guidance / protected / unmanageable)',
+], null, ['工具管理', '常驻', '按需', '禁用'])
 
 console.log('\n' + (failures === 0 ? 'ALL RENDER CASES PASSED' : failures + ' case(s) FAILED'))
 if (failures > 0) process.exitCode = 1

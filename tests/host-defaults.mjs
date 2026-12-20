@@ -1,16 +1,26 @@
 // Offline checks for the current defaults (preset-native tools resident,
 // outside tools on-demand) and the v4/v5 -> v6 state migrations. Runs the
 // real host module against independent worlds.
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
+import zlib from 'node:zlib'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const libDir = join(here, '..', 'lib')
+const cacheStubUrl = pathToFileURL(join(here, 'cache-stub.mjs')).href
 const scratchRoot = mkdtempSync(join(tmpdir(), 'dsh-tools-limit-defaults-'))
 const scratch = name => join(scratchRoot, name)
+const ENV_KEYS = ['DSH_HOME', 'DSH_PROFILE', 'DSH_PROFILE_DIR', 'USERPROFILE', 'HOME']
+const snapshotEnv = () => Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]))
+const restoreEnv = (saved) => {
+  for (const key of ENV_KEYS) {
+    if (saved[key] === undefined) delete process.env[key]
+    else process.env[key] = saved[key]
+  }
+}
 
 const source = readFileSync(join(libDir, 'index.js'), 'utf8')
   .replace("import z from '@deepseek-ai/schemastery'", `
@@ -20,10 +30,14 @@ const z = { string() { return chain() }, object(value) { return value } }`)
   .replace("import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'", `
 const scopeOf = ctx => ctx?.__scopeKey
 const scopeParentOf = key => key?.__scopeParent`)
+  .replace("import { isAgentLoopRequest, projectToolUpdates } from '@deepseek-ai/dsh-llm'", `import { isAgentLoopRequest, projectToolUpdates } from '${cacheStubUrl}'`)
 
 writeFileSync(scratch('ts-under-test-defaults.mjs'), source)
 copyFileSync(join(libDir, 'mcp-pause-compat.js'), scratch('mcp-pause-compat.js'))
+copyFileSync(join(libDir, 'state-paths.js'), scratch('state-paths.js'))
+copyFileSync(join(libDir, 'zstd-frames.js'), scratch('zstd-frames.js'))
 const mod = await import(pathToFileURL(scratch('ts-under-test-defaults.mjs')).href)
+const cacheStub = await import(cacheStubUrl)
 
 const results = []
 const check = (label, condition, detail) => results.push({ label, pass: Boolean(condition), detail })
@@ -53,6 +67,8 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   const scopeEvents = {}
   const restrictLog = []
   const presetScopes = new Map()
+  const logs = []
+  const disposers = []
 
   function presetScope (preset) {
     const id = preset ?? ''
@@ -96,10 +112,16 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
     webServer: {
       register (route) { routes.set(route.path, route.handler); return () => routes.delete(route.path) },
     },
+    llm: {
+      async resolveModelInfo (provider, model) {
+        return { provider, id: model, name: model, toolUpdate: 'addition-only' }
+      },
+    },
   }
+  if (options.webServer === false) delete services.webServer
 
   const ctx = {
-    logger: () => ({ info () {} }),
+    logger: () => ({ info (message) { logs.push(String(message)) } }),
     on (name, handler) { handlers[name] = handler; return () => {} },
     inject (deps, callback) {
       callback({
@@ -109,7 +131,13 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
         tools: services.tools,
       })
     },
-    effect (fn) { fn(); return () => {} },
+    effect (fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function' || (dispose !== null && typeof dispose === 'object' && typeof dispose.then === 'function')) {
+        disposers.push(dispose)
+      }
+      return () => {}
+    },
     get: name => services[name],
   }
 
@@ -164,7 +192,20 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   const denyOf = id => [...agents.get(id)._deny].sort()
   const toolOf = (body, name) => body.tools.find(entry => entry.name === name)
   const created = id => scopeEvents['agent/created']({ agent: agents.get(id) })
-  return { ctx, services, createAgent, invoke, view, emit, stateOf, denyOf, toolOf, created, routes, handlers, restrictLog }
+  const dispose = async () => {
+    for (const release of disposers.splice(0)) await release()
+  }
+  return { ctx, services, createAgent, invoke, view, emit, stateOf, denyOf, toolOf, created, routes, handlers, restrictLog, logs, dispose }
+}
+
+function writeStateWith (file, extra = {}) {
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify({
+    version: 13,
+    enabled: true,
+    recount: { scope: 'all', rebuildCompactCount: true, onStart: false },
+    ...extra,
+  }))
 }
 
 // ---------------------------------------------------------------------------
@@ -207,7 +248,7 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
 
   await world.invoke('/plugins/dsh-tools-limit/apply', { method: 'POST', body: { session: 'S1', tools: {} } })
   const state = world.stateOf()
-  check('fresh state persists version 12 with the MCP defaults', state.version === 12 && state.dynamic?.default === true && state.defaults?.unlisted === 'on-demand' && state.defaults?.allowModelState === false && state.defaults?.loadLimit === 5 && state.mcp?.servers !== null && typeof state.mcp?.servers === 'object' && state.sources !== null && typeof state.sources === 'object', JSON.stringify({ version: state.version, dynamic: state.dynamic, defaults: state.defaults, mcp: state.mcp, sources: state.sources }))
+  check('fresh state persists version 13 with the MCP defaults', state.version === 13 && state.dynamic?.default === true && state.defaults?.unlisted === 'on-demand' && state.defaults?.allowModelState === false && !Object.hasOwn(state.defaults ?? {}, 'loadLimit') && state.mcp?.servers !== null && typeof state.mcp?.servers === 'object' && state.sources !== null && typeof state.sources === 'object', JSON.stringify({ version: state.version, dynamic: state.dynamic, defaults: state.defaults, mcp: state.mcp, sources: state.sources }))
   check('fresh rules disable the turn trigger and sessions start at zero turns', state.rules?.n === 3 && state.rules?.turnN === 0 && state.sessions?.S1?.turnCount === 0, JSON.stringify({ rules: state.rules, session: state.sessions?.S1 }))
   check('fresh session snapshot captures dynamic and outside default', state.sessions?.S1?.snapshot?.dynamic === true && JSON.stringify(state.sessions?.S1?.snapshot?.policy ?? {}) === '{}' && state.sessions?.S1?.snapshot?.unlisted === 'on-demand', JSON.stringify(state.sessions?.S1?.snapshot))
 }
@@ -311,7 +352,7 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
 
   const state = world.stateOf()
-  check('v4 migration adopts current defaults', state.version === 12 && state.dynamic?.default === true && state.defaults?.unlisted === 'on-demand' && state.defaults?.loadLimit === 5, JSON.stringify({ version: state.version, dynamic: state.dynamic, defaults: state.defaults }))
+  check('v4 migration adopts current defaults', state.version === 13 && state.dynamic?.default === true && state.defaults?.unlisted === 'on-demand', JSON.stringify({ version: state.version, dynamic: state.dynamic, defaults: state.defaults }))
   check('v4 migration drops special preset config', !Object.hasOwn(state.presets, 'ptc') && !Object.hasOwn(state.presets, 'chat') && !Object.hasOwn(state.presets, 'minimal') && !Object.hasOwn(state.dynamic.presets, 'ptc'), JSON.stringify({ presets: Object.keys(state.presets), dynamic: state.dynamic.presets }))
   check('v4 migration keeps normal overrides', state.presets.standard?.web_fetch === 'off' && state.dynamic.presets.slow === false, JSON.stringify({ standard: state.presets.standard, dynamic: state.dynamic.presets }))
   check('v4 migration keeps existing session snapshots', state.sessions.old?.snapshot?.dynamic === true && state.sessions.old?.snapshot?.unlisted === 'resident', JSON.stringify(state.sessions.old?.snapshot))
@@ -363,7 +404,7 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
-  check('v5 migration adopts current defaults', state.version === 12 && state.dynamic?.default === true && state.defaults?.unlisted === 'on-demand' && state.defaults?.loadLimit === 5, JSON.stringify({ version: state.version, dynamic: state.dynamic, defaults: state.defaults }))
+  check('v5 migration adopts current defaults', state.version === 13 && state.dynamic?.default === true && state.defaults?.unlisted === 'on-demand', JSON.stringify({ version: state.version, dynamic: state.dynamic, defaults: state.defaults }))
   check('v5 migration keeps old snapshot frozen', state.sessions.old?.snapshot?.dynamic === false && state.sessions.old?.snapshot?.unlisted === 'resident' && JSON.stringify(state.sessions.old?.snapshot?.policy) === JSON.stringify({ web_search: 'off' }), JSON.stringify(state.sessions.old?.snapshot))
 
   const oldView = await world.view('old')
@@ -436,7 +477,7 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
-  check('v6 migration bumps to version 12', state.version === 12, JSON.stringify({ version: state.version }))
+  check('v6 migration bumps to version 13', state.version === 13, JSON.stringify({ version: state.version }))
   check(
     'v6 migration drops only resident Timeline preset overrides',
     !Object.hasOwn(state.presets.standard, 'timeline_tree') &&
@@ -529,7 +570,7 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   mod.apply(world.ctx, { stateFile })
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
-  check('v7 migration bumps to version 12', state.version === 12, JSON.stringify({ version: state.version }))
+  check('v7 migration bumps to version 13', state.version === 13, JSON.stringify({ version: state.version }))
   check(
     'v7 migration converts preset, session and snapshot policies to state strings',
     state.presets.standard.web_search === 'on-demand' &&
@@ -584,8 +625,8 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
   check(
-    'v8 migration bumps to version 12 and adds the turn trigger default',
-    state.version === 12 && state.rules?.turnN === 0 && state.sessions?.old?.turnCount === 0,
+    'v8 migration bumps to version 13 and adds the turn trigger default',
+    state.version === 13 && state.rules?.turnN === 0 && state.sessions?.old?.turnCount === 0,
     JSON.stringify({ version: state.version, rules: state.rules, session: state.sessions?.old }),
   )
   const oldView = await world.view('old')
@@ -628,8 +669,8 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
   check(
-    'v9 migration bumps to version 12 and normalizes the source map',
-    state.version === 12 && state.sources?.old_tool === 'dsh-example-plugin' &&
+    'v9 migration bumps to version 13 and normalizes the source map',
+    state.version === 13 && state.sources?.old_tool === 'dsh-example-plugin' &&
       !Object.hasOwn(state.sources ?? {}, 'broken') && !Object.hasOwn(state.sources ?? {}, 'empty'),
     JSON.stringify({ version: state.version, sources: state.sources }),
   )
@@ -673,8 +714,8 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
   const state = world.stateOf()
   check(
-    'v10 migration bumps to version 12 and records known tools',
-    state.version === 12 && Array.isArray(state.sessions?.old?.knownTools) &&
+    'v10 migration bumps to version 13 and records known tools',
+    state.version === 13 && Array.isArray(state.sessions?.old?.knownTools) &&
       state.sessions.old.knownTools.includes('web_search') &&
       state.sessions.old.knownTools.includes('web_fetch'),
     JSON.stringify({ version: state.version, knownTools: state.sessions?.old?.knownTools }),
@@ -691,7 +732,7 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
 // ---------------------------------------------------------------------------
 // I. A version-11 state has no MCP layer. Existing sessions must not be
 //    backfilled; server settings survive and each session starts without a
-//    lease. The v12 migration also adds the 5-tool default load limit.
+//    lease. The v12 migration added a per-call load limit; v13 removes it.
 {
   const stateFile = scratch('ts-defaults-v11.json')
   writeFileSync(stateFile, JSON.stringify({
@@ -734,11 +775,12 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   const state = world.stateOf()
   check(
     'v11 migration adds MCP defaults without backfilling existing sessions',
-    state.version === 12 && state.defaults?.loadLimit === 5 &&
+    state.version === 13 &&
       state.mcp?.servers?.demo?.managed === true &&
       state.mcp?.servers?.demo?.autoLoad === true &&
       state.mcp?.servers?.demo?.autoStopMinutes === 0 &&
       JSON.stringify(state.sessions?.old?.mcp) === '{}' &&
+      state.defaults?.loadLimit === undefined &&
       state.sessions?.old?.loadLimit === undefined,
     JSON.stringify({ version: state.version, defaults: state.defaults, mcp: state.mcp, session: state.sessions?.old }),
   )
@@ -753,6 +795,50 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
       next.sessions?.fresh?.mcp?.demo?.offApplied === false &&
       JSON.stringify(next.sessions?.old?.mcp) === '{}',
     JSON.stringify({ fresh: next.sessions?.fresh?.mcp, old: next.sessions?.old?.mcp }),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// I2. A version-12 state persisted the per-call tool-name load limit at both
+//     the global and session level. v13 removes both fields.
+{
+  const stateFile = scratch('ts-defaults-v12.json')
+  writeFileSync(stateFile, JSON.stringify({
+    version: 12,
+    enabled: true,
+    dynamic: { default: true, presets: {} },
+    defaults: { unlisted: 'on-demand', allowModelState: false, loadLimit: 7 },
+    presets: {},
+    sessions: {
+      old: {
+        mode: 'follow',
+        tools: {},
+        loaded: [],
+        compactCount: 0,
+        turnCount: 0,
+        allowModelState: false,
+        snapshot: { preset: 'standard', dynamic: true, policy: {}, unlisted: 'on-demand' },
+        appliedDeny: [],
+        knownTools: [],
+        mcp: {},
+        loadLimit: 3,
+      },
+    },
+    mcp: { servers: {} },
+    stats: { sessions: {} },
+    rules: { mode: 'suggest', n: 3, turnN: 0, minCalls: 5, windowDays: 7, idleDays: 30 },
+    recount: { onStart: false },
+  }))
+  const world = makeWorld(stateFile)
+  mod.apply(world.ctx, { stateFile })
+  await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+  const state = world.stateOf()
+  check(
+    'v12 migration removes the global and session load-limit fields',
+    state.version === 13 &&
+      !Object.hasOwn(state.defaults ?? {}, 'loadLimit') &&
+      !Object.hasOwn(state.sessions?.old ?? {}, 'loadLimit'),
+    JSON.stringify({ version: state.version, defaults: state.defaults, session: state.sessions?.old }),
   )
 }
 
@@ -1158,6 +1244,581 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
     changed.body.enabled === false && world.stateOf().enabled === false,
     JSON.stringify({ response: changed.body.enabled, state: world.stateOf().enabled }),
   )
+}
+
+// ---------------------------------------------------------------------------
+// N. A deferred removal is promoted to immediate only when the projected
+//    result is a signature this session has already sent in the same series.
+{
+  const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  const setupContext = (world, id, provider, model) => {
+    const agent = world.createAgent(id, 'standard')
+    world.created(id)
+    let headerSeq = 100
+    let baselineSeq = 100
+    let headerTools = [...agent.ctx.tools.getAll()].sort(byName)
+    let history = { tools: [...headerTools], updates: [] }
+    let messages = []
+    agent.session.requestHeader = () => ({ config: { provider, model }, tools: headerTools })
+    agent.session.toolHistory = () => history
+    agent.session.deriveMessages = () => messages
+    agent.session.readonlyView = () => ({
+      getState: key => key === 'toolHistory'
+        ? { value: { headers: { seq: headerSeq }, baselineSeq }, meta: { seq: headerSeq, error: false } }
+        : undefined,
+    })
+    const send = async (nextMessages, nextTools, nextHistory) => {
+      const options = cacheStub.markAgentLoopRequest({
+        provider, model, sessionId: id,
+        messages: nextMessages, tools: nextTools, toolHistory: nextHistory,
+      })
+      const stream = world.handlers['llm/stream'](options, () => (async function* () {
+        yield { type: 'text', text: 'test' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })())
+      for await (const _chunk of stream) {}
+    }
+    return {
+      agent, send,
+      get headerTools () { return headerTools },
+      set headerTools (value) { headerTools = value },
+      get headerSeq () { return headerSeq },
+      set headerSeq (value) { headerSeq = value },
+      get baselineSeq () { return baselineSeq },
+      set baselineSeq (value) { baselineSeq = value },
+      get history () { return history },
+      set history (value) { history = value },
+      get messages () { return messages },
+      set messages (value) { messages = value },
+    }
+  }
+
+  const stateFile = scratch('ts-seen-immediate.json')
+  rmSync(stateFile, { force: true })
+  const world = makeWorld(stateFile)
+  mod.apply(world.ctx, { stateFile })
+  const ctxA = setupContext(world, 'SEEN_A', 'seen-test', 'model-a')
+  await ctxA.send(ctxA.messages, ctxA.headerTools, ctxA.history)
+
+  const visibleNames = new Set(ctxA.headerTools.map(tool => tool.name))
+  const hiddenDef = world.services.tools.getAll().find(tool => !visibleNames.has(tool.name))
+  check('seen-immediate fixture has a hidden tool to load', hiddenDef !== undefined, JSON.stringify([...visibleNames]))
+  const hiddenName = hiddenDef.name
+  let response = await world.invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: 'SEEN_A', tools: { [hiddenName]: 'resident' } },
+  })
+  check(
+    'seen-immediate fixture loads the hidden tool as an addition',
+    response.status === 200 && !world.denyOf('SEEN_A').includes(hiddenName),
+    JSON.stringify({ status: response.status, deny: world.denyOf('SEEN_A') }),
+  )
+  const beforeLoadCount = ctxA.headerTools.length
+  ctxA.headerTools.push(hiddenDef)
+  ctxA.headerTools = [...ctxA.headerTools].sort(byName)
+  ctxA.messages = [{
+    role: 'developer',
+    id: 'seen-add-1',
+    content: [{ type: 'tool-addition', toolName: hiddenName }],
+  }]
+  ctxA.history = {
+    tools: ctxA.history.tools,
+    updates: [{ messageId: 'seen-add-1', additions: [hiddenDef] }],
+  }
+  ctxA.headerSeq += 1
+  await ctxA.send(ctxA.messages, ctxA.headerTools, ctxA.history)
+
+  response = await world.invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: 'SEEN_A', tools: { [hiddenName]: 'off' } },
+  })
+  const viewAfterAuto = await world.view('SEEN_A')
+  check(
+    'seen removal return promotes the deferred removal to immediate without immediate:true',
+    response.status === 200 &&
+      world.denyOf('SEEN_A').includes(hiddenName) &&
+      !response.body.pendingRemovals.includes(hiddenName) &&
+      viewAfterAuto.pendingNextRemovals.includes(hiddenName) &&
+      beforeLoadCount + 1 === ctxA.headerTools.length,
+    JSON.stringify({
+      deny: world.denyOf('SEEN_A'),
+      pendingRemovals: response.body.pendingRemovals,
+      pendingNextRemovals: response.body.pendingNextRemovals,
+      hiddenName,
+    }),
+  )
+
+  // The same signature seen before a series reset must not authorize the
+  // removal in the new series.
+  const resetStateFile = scratch('ts-seen-series-reset.json')
+  rmSync(resetStateFile, { force: true })
+  const resetWorld = makeWorld(resetStateFile)
+  mod.apply(resetWorld.ctx, { stateFile: resetStateFile })
+  const ctxR = setupContext(resetWorld, 'SEEN_C', 'seen-test', 'model-c')
+  await ctxR.send(ctxR.messages, ctxR.headerTools, ctxR.history)
+  const resetVisible = new Set(ctxR.headerTools.map(tool => tool.name))
+  const resetHidden = resetWorld.services.tools.getAll().find(tool => !resetVisible.has(tool.name))
+  await resetWorld.invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: 'SEEN_C', tools: { [resetHidden.name]: 'resident' } },
+  })
+  ctxR.headerTools.push(resetHidden)
+  ctxR.headerTools = [...ctxR.headerTools].sort(byName)
+  ctxR.messages = [{
+    role: 'developer',
+    id: 'seen-reset-add',
+    content: [{ type: 'tool-addition', toolName: resetHidden.name }],
+  }]
+  ctxR.history = { tools: ctxR.history.tools, updates: [{ messageId: 'seen-reset-add', additions: [resetHidden] }] }
+  ctxR.headerSeq += 1
+  // A new series rebases on the current full declaration; the old S0 exists
+  // only in the previous series bucket.
+  ctxR.baselineSeq = 300
+  ctxR.headerSeq = 300
+  ctxR.history = { tools: [...ctxR.headerTools], updates: [] }
+  ctxR.messages = []
+  await ctxR.send(ctxR.messages, ctxR.headerTools, ctxR.history)
+  const resetResponse = await resetWorld.invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: 'SEEN_C', tools: { [resetHidden.name]: 'off' } },
+  })
+  check(
+    'a seen signature from the previous series does not authorize immediate removal',
+    resetResponse.status === 200 &&
+      !resetWorld.denyOf('SEEN_C').includes(resetHidden.name) &&
+      resetResponse.body.pendingRemovals.includes(resetHidden.name),
+    JSON.stringify({
+      deny: resetWorld.denyOf('SEEN_C'),
+      pendingRemovals: resetResponse.body.pendingRemovals,
+      name: resetHidden.name,
+    }),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// O. An unseen projected result keeps the existing deferred-removal rule.
+{
+  const stateFile = scratch('ts-seen-unseen.json')
+  rmSync(stateFile, { force: true })
+  const world = makeWorld(stateFile)
+  mod.apply(world.ctx, { stateFile })
+  const agent = world.createAgent('SEEN_B', 'standard')
+  world.created('SEEN_B')
+  let headerSeq = 200
+  const headerTools = [...agent.ctx.tools.getAll()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  const history = { tools: [...headerTools], updates: [] }
+  agent.session.requestHeader = () => ({ config: { provider: 'seen-test', model: 'model-b' }, tools: headerTools })
+  agent.session.toolHistory = () => history
+  agent.session.deriveMessages = () => []
+  agent.session.readonlyView = () => ({
+    getState: key => key === 'toolHistory'
+      ? { value: { headers: { seq: headerSeq }, baselineSeq: 200 }, meta: { seq: headerSeq, error: false } }
+      : undefined,
+  })
+  const options = cacheStub.markAgentLoopRequest({
+    provider: 'seen-test', model: 'model-b', sessionId: 'SEEN_B',
+    messages: [], tools: headerTools, toolHistory: history,
+  })
+  const stream = world.handlers['llm/stream'](options, () => (async function* () {
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })())
+  for await (const _chunk of stream) {}
+
+  const target = headerTools.find(tool => tool.name === 'pwsh') ?? headerTools.find(tool => !['read', 'tools_manager'].includes(tool.name))
+  check('seen-unseen fixture has an editable loaded tool', target !== undefined, JSON.stringify(headerTools.map(tool => tool.name)))
+  const response = await world.invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: 'SEEN_B', tools: { [target.name]: 'off' } },
+  })
+  check(
+    'an unseen removal candidate stays pending until compaction',
+    response.status === 200 &&
+      !world.denyOf('SEEN_B').includes(target.name) &&
+      response.body.pendingRemovals.includes(target.name),
+    JSON.stringify({
+      target: target.name,
+      deny: world.denyOf('SEEN_B'),
+      pendingRemovals: response.body.pendingRemovals,
+    }),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 0.7.11: profile-isolated state, legacy migration, corrupt-file protection.
+// ---------------------------------------------------------------------------
+{
+  const savedEnv = snapshotEnv()
+  const home = scratch('state-home')
+  const fakeUser = scratch('state-user')
+  process.env.DSH_HOME = home
+  process.env.DSH_PROFILE = 'profile-one'
+  delete process.env.DSH_PROFILE_DIR
+  process.env.USERPROFILE = fakeUser
+  process.env.HOME = fakeUser
+  const stateFile = join(home, 'storages', 'dsh-tools-limit', 'profile-one', 'state.json')
+  writeStateWith(stateFile, {
+    defaults: { unlisted: 'off', allowModelState: false },
+    presets: { standard: { web_search: 'off' } },
+  })
+  const world = makeWorld(stateFile)
+  try {
+    mod.apply(world.ctx, {})
+    const overview = (await world.invoke('/plugins/dsh-tools-limit/overview')).body
+    check(
+      'default state path uses DSH_HOME and the active profile',
+      overview.defaults?.unlisted === 'off' && overview.presets?.standard?.web_search === 'off',
+      JSON.stringify({ defaults: overview.defaults, presets: overview.presets }),
+    )
+    check(
+      'the profile state path is not treated as a legacy migration',
+      world.logs.every(line => !line.includes('migrated legacy state')),
+      JSON.stringify(world.logs),
+    )
+  } finally {
+    await world.dispose()
+    restoreEnv(savedEnv)
+  }
+}
+
+{
+  const savedEnv = snapshotEnv()
+  const savedCwd = process.cwd()
+  const home = scratch('cwd-home')
+  const profileDir = join(home, 'profiles', 'cwd-profile')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-cwd-profile',
+    private: true,
+    dsh: { profile: { bundles: [] } },
+  }))
+  delete process.env.DSH_HOME
+  delete process.env.DSH_PROFILE
+  delete process.env.DSH_PROFILE_DIR
+  process.env.USERPROFILE = scratch('cwd-user')
+  process.env.HOME = scratch('cwd-user')
+  const stateFile = join(home, 'storages', 'dsh-tools-limit', 'cwd-profile', 'state.json')
+  writeStateWith(stateFile, { defaults: { unlisted: 'off', allowModelState: false } })
+  process.chdir(profileDir)
+  const world = makeWorld(stateFile)
+  try {
+    mod.apply(world.ctx, {})
+    const overview = (await world.invoke('/plugins/dsh-tools-limit/overview')).body
+    check(
+      'a profile launched without env vars is detected from the host working directory',
+      overview.defaults?.unlisted === 'off',
+      JSON.stringify({ cwd: process.cwd(), defaults: overview.defaults, logs: world.logs }),
+    )
+  } finally {
+    await world.dispose()
+    process.chdir(savedCwd)
+    restoreEnv(savedEnv)
+  }
+}
+
+{
+  const savedEnv = snapshotEnv()
+  const home = scratch('migrate-home')
+  const fakeUser = scratch('migrate-user')
+  process.env.DSH_HOME = home
+  process.env.DSH_PROFILE = 'migrated'
+  delete process.env.DSH_PROFILE_DIR
+  process.env.USERPROFILE = fakeUser
+  process.env.HOME = fakeUser
+  const legacyFile = join(fakeUser, '.dsh', 'dsh-tools-limit', 'state.json')
+  writeStateWith(legacyFile, {
+    defaults: { unlisted: 'resident', allowModelState: false },
+    presets: { standard: { web_search: 'resident' } },
+  })
+  const stateFile = join(home, 'storages', 'dsh-tools-limit', 'migrated', 'state.json')
+  const world = makeWorld(stateFile)
+  try {
+    mod.apply(world.ctx, {})
+    const migrated = JSON.parse(readFileSync(stateFile, 'utf8'))
+    check(
+      'legacy shared state migrates into the profile path',
+      migrated.defaults?.unlisted === 'resident' && migrated.presets?.standard?.web_search === 'resident',
+      JSON.stringify({ defaults: migrated.defaults, presets: migrated.presets }),
+    )
+    check('migration keeps the legacy file', existsSync(legacyFile), legacyFile)
+    check(
+      'migration is logged',
+      world.logs.some(line => line.includes('migrated legacy state')),
+      JSON.stringify(world.logs),
+    )
+  } finally {
+    await world.dispose()
+    restoreEnv(savedEnv)
+  }
+}
+
+{
+  const savedEnv = snapshotEnv()
+  process.env.DSH_HOME = scratch('corrupt-home')
+  process.env.DSH_PROFILE = 'corrupt'
+  delete process.env.DSH_PROFILE_DIR
+  const stateFile = scratch('ts-corrupt.json')
+  writeFileSync(stateFile, '{"version": 13, broken')
+  const world = makeWorld(stateFile)
+  try {
+    mod.apply(world.ctx, { stateFile })
+    const backups = readdirSync(scratchRoot).filter(name => name.startsWith('ts-corrupt.json.corrupt-'))
+    check(
+      'an invalid state file is preserved as a corrupt backup',
+      backups.length === 1 && readFileSync(scratch(backups[0]), 'utf8') === '{"version": 13, broken',
+      JSON.stringify(backups),
+    )
+    check(
+      'the corrupt state is reported and the original path is free for a fresh save',
+      world.logs.some(line => line.includes('invalid file preserved')) && !existsSync(stateFile),
+      JSON.stringify(world.logs),
+    )
+    await world.dispose()
+    const fresh = JSON.parse(readFileSync(stateFile, 'utf8'))
+    check(
+      'a fresh state is written after quarantining the invalid file',
+      fresh.version === 13 && fresh.enabled === true,
+      JSON.stringify({ version: fresh.version, enabled: fresh.enabled }),
+    )
+  } finally {
+    await world.dispose()
+    restoreEnv(savedEnv)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 0.7.11: recount follows DSH_HOME, handles formats, and yields to the loop.
+// ---------------------------------------------------------------------------
+{
+  const savedEnv = snapshotEnv()
+  const home = scratch('recount-home')
+  process.env.DSH_HOME = home
+  process.env.DSH_PROFILE = 'recount'
+  delete process.env.DSH_PROFILE_DIR
+  const workspace = join(home, 'sessions', 'workspace-one')
+  const frame = events => zlib.zstdCompressSync(
+    Buffer.from(`${events.map(event => JSON.stringify(event)).join('\n')}\n`),
+  )
+
+  const dirA = join(workspace, 'S-A')
+  mkdirSync(dirA, { recursive: true })
+  writeFileSync(join(dirA, 'session.v4.jsonl.zstd'), Buffer.concat([
+    frame([
+      { type: 'tool/call', data: { name: 'read' }, time: 1000 },
+      { type: 'tool/call', data: { name: 'read' }, time: 1100 },
+      { type: 'turn/end', time: 1200 },
+    ]),
+    frame([
+      { type: 'tool/call', data: { name: 'pwsh' }, time: 1300 },
+      { type: 'compaction/end', data: {}, time: 1400 },
+    ]),
+  ]))
+
+  const dirB = join(workspace, 'S-B')
+  mkdirSync(dirB, { recursive: true })
+  writeFileSync(join(dirB, 'session.v4.jsonl.zstd'), frame([
+    { type: 'tool/call', data: { name: 'stale_read' }, time: 1900 },
+  ]))
+  writeFileSync(join(dirB, 'session.v5.jsonl'), `${[
+    { type: 'tool/call', data: { name: 'grep' }, time: 2000 },
+    { type: 'turn/end', time: 2100 },
+  ].map(event => JSON.stringify(event)).join('\n')}\n`)
+
+  const dirC = join(workspace, 'S-C')
+  mkdirSync(dirC, { recursive: true })
+  writeFileSync(join(dirC, 'session.v4.jsonl'), `${[
+    { type: 'tool/call', data: { name: 'web_search' }, time: 3000 },
+    { type: 'compaction/end', data: { error: 'failed' }, time: 3100 },
+  ].map(event => JSON.stringify(event)).join('\n')}\n`)
+
+  const stateFile = scratch('recount-state.json')
+  writeStateWith(stateFile, {
+    sessions: {
+      'S-A': { turnCount: 0, compactCount: 0 },
+      'S-B': { turnCount: 0, compactCount: 0 },
+      'S-C': { turnCount: 0, compactCount: 0 },
+    },
+    stats: { sessions: {} },
+  })
+  const world = makeWorld(stateFile)
+  try {
+    mod.apply(world.ctx, { stateFile })
+    const response = await world.invoke('/plugins/dsh-tools-limit/recount', {
+      method: 'POST',
+      body: { scope: 'all' },
+    })
+    const state = world.stateOf()
+    check(
+      'recount scans the DSH_HOME session tree and picks the newest log format',
+      response.status === 200 &&
+        response.body?.ok === true &&
+        response.body.recount.sessions === 3 &&
+        response.body.recount.logs === 3 &&
+        response.body.recount.calls === 5 &&
+        response.body.recount.compactions === 1,
+      JSON.stringify(response.body),
+    )
+    check(
+      'recount merges multi-frame zstd, uncompressed jsonl and newer versions',
+      state.stats?.sessions?.['S-A']?.tools?.read?.calls === 2 &&
+        state.stats.sessions['S-A']?.tools?.pwsh?.calls === 1 &&
+        state.stats.sessions['S-B']?.tools?.grep?.calls === 1 &&
+        state.stats.sessions['S-B']?.tools?.stale_read === undefined &&
+        state.stats.sessions['S-C']?.tools?.web_search?.calls === 1,
+      JSON.stringify(state.stats),
+    )
+    check(
+      'recount rebuilds compactCount and turnCount',
+      state.sessions?.['S-A']?.compactCount === 1 &&
+        state.sessions['S-A']?.turnCount === 1 &&
+        state.sessions['S-B']?.turnCount === 1 &&
+        state.sessions['S-C']?.turnCount === 0,
+      JSON.stringify({ A: state.sessions?.['S-A'], B: state.sessions?.['S-B'], C: state.sessions?.['S-C'] }),
+    )
+  } finally {
+    await world.dispose()
+    restoreEnv(savedEnv)
+  }
+}
+
+{
+  const savedEnv = snapshotEnv()
+  const home = scratch('recount-live-home')
+  process.env.DSH_HOME = home
+  process.env.DSH_PROFILE = 'recount-live'
+  delete process.env.DSH_PROFILE_DIR
+  const sessionDir = join(home, 'sessions', 'workspace-live', 'S-LIVE')
+  mkdirSync(sessionDir, { recursive: true })
+  const frames = []
+  let scannedCalls = 0
+  for (let frameIndex = 0; frameIndex < 600; frameIndex += 1) {
+    const events = []
+    for (let offset = 0; offset < 20; offset += 1) {
+      events.push({
+        type: 'tool/call',
+        data: { name: 'scan_tool' },
+        time: 1000 + frameIndex * 20 + offset,
+      })
+      scannedCalls += 1
+    }
+    frames.push(zlib.zstdCompressSync(Buffer.from(`${events.map(event => JSON.stringify(event)).join('\n')}\n`)))
+  }
+  writeFileSync(join(sessionDir, 'session.v4.jsonl.zstd'), Buffer.concat(frames))
+  const stateFile = scratch('recount-live-state.json')
+  writeStateWith(stateFile, {
+    sessions: { 'S-LIVE': { turnCount: 0, compactCount: 0 } },
+    stats: { sessions: {} },
+  })
+  const world = makeWorld(stateFile)
+  try {
+    mod.apply(world.ctx, { stateFile })
+    const pending = world.invoke('/plugins/dsh-tools-limit/recount', {
+      method: 'POST',
+      body: { scope: 'all' },
+    }).then(res => ({ kind: 'recount', res }))
+    const timer = new Promise(resolve => setTimeout(() => resolve({ kind: 'timer' }), 5))
+    const winner = await Promise.race([pending, timer])
+    if (winner.kind === 'timer') {
+      world.emit('session/event', 'S-LIVE', {
+        type: 'tool/call',
+        time: Date.now(),
+        data: { name: 'live_tool' },
+      })
+    }
+    const result = await pending
+    const state = world.stateOf()
+    check(
+      'async recount yields to the event loop before it finishes',
+      winner.kind === 'timer',
+      JSON.stringify({ winner: winner.kind, ms: result.res?.body?.recount?.ms }),
+    )
+    check(
+      'live tool calls during a recount are merged into the final stats',
+      result.res?.body?.ok === true &&
+        result.res.body.recount.calls === scannedCalls + 1 &&
+        state.stats?.sessions?.['S-LIVE']?.tools?.scan_tool?.calls === scannedCalls &&
+        state.stats.sessions['S-LIVE']?.tools?.live_tool?.calls === 1,
+      JSON.stringify({
+        recount: result.res?.body?.recount,
+        scannedCalls,
+        tools: state.stats?.sessions?.['S-LIVE']?.tools,
+      }),
+    )
+  } finally {
+    await world.dispose()
+    restoreEnv(savedEnv)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 0.7.11: unload releases the save, startup-recount and route-retry timers.
+// ---------------------------------------------------------------------------
+{
+  const savedEnv = snapshotEnv()
+  process.env.DSH_HOME = scratch('timer-home')
+  process.env.DSH_PROFILE = 'timer-profile'
+  delete process.env.DSH_PROFILE_DIR
+  const stateFile = scratch('timer-state.json')
+  writeStateWith(stateFile, {
+    recount: { scope: 'all', rebuildCompactCount: true, onStart: true },
+  })
+  const world = makeWorld(stateFile, [], { webServer: false })
+
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  const originalSetInterval = globalThis.setInterval
+  const originalClearInterval = globalThis.clearInterval
+  const active = new Map()
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    let handle
+    handle = originalSetTimeout(() => {
+      active.delete(handle)
+      fn(...args)
+    }, ms)
+    active.set(handle, { kind: 'timeout', ms })
+    return handle
+  }
+  globalThis.clearTimeout = (handle) => {
+    active.delete(handle)
+    return originalClearTimeout(handle)
+  }
+  globalThis.setInterval = (fn, ms, ...args) => {
+    const handle = originalSetInterval(fn, ms, ...args)
+    active.set(handle, { kind: 'interval', ms })
+    return handle
+  }
+  globalThis.clearInterval = (handle) => {
+    active.delete(handle)
+    return originalClearInterval(handle)
+  }
+  try {
+    mod.apply(world.ctx, { stateFile })
+    world.emit('session/event', 'timer-session', {
+      type: 'tool/call',
+      time: Date.now(),
+      data: { name: 'timer_tool' },
+    })
+    const before = [...active.values()]
+    check(
+      'save, startup recount and route retry timers are pending before unload',
+      before.some(timer => timer.kind === 'timeout' && timer.ms === 3000) &&
+        before.some(timer => timer.kind === 'timeout' && timer.ms === 1500) &&
+        before.some(timer => timer.kind === 'interval' && timer.ms === 500),
+      JSON.stringify(before),
+    )
+    await world.dispose()
+    check(
+      'unload clears every timer created by the plugin',
+      active.size === 0,
+      JSON.stringify([...active.values()]),
+    )
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+    globalThis.setInterval = originalSetInterval
+    globalThis.clearInterval = originalClearInterval
+    await world.dispose()
+    restoreEnv(savedEnv)
+  }
 }
 
 const failed = results.filter(item => !item.pass)

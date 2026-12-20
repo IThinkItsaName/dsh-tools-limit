@@ -18,23 +18,15 @@ await import(pathToFileURL(fixture).href)
 const React = {
   createElement(...args) { return { args } },
   useState(value) { return [typeof value === 'function' ? value() : value, () => {}] },
+  useRef(value) { return { current: value } },
   useEffect() {},
   useCallback(fn) { return fn },
   useMemo(fn) { return fn() },
 }
 
-// Every named primitive and icon is destructured at factory time; none is
-// invoked by this registration smoke test, so a function for any property is
-// enough. The browser run uses the real official primitives bundle.
-const primitives = new Proxy({}, {
-  get(_target, property) {
-    return typeof property === 'string' ? function PrimitiveStub() { return null } : undefined
-  },
-})
-
 const exportsObj = captured.factory((name) => {
   if (name === 'react') return React
-  if (name === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+  if (name === 'react-dom') return { createPortal: (node) => node }
   throw new Error('unexpected require ' + name)
 })
 

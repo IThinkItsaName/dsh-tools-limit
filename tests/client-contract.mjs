@@ -14,8 +14,20 @@ const source = fs.readFileSync(join(root, 'lib', 'client.js'), 'utf8')
 fs.writeFileSync(fixture, source)
 
 let captured = null
+const windowListeners = new Map()
 globalThis.__DSH_TOOLS_LIMIT_TEST__ = true
-globalThis.window = { __ModuleLoader__: { load (def) { captured = def } } }
+globalThis.window = {
+  __ModuleLoader__: { load (def) { captured = def } },
+  addEventListener (type, listener) {
+    const list = windowListeners.get(type) ?? []
+    list.push(listener)
+    windowListeners.set(type, list)
+  },
+  removeEventListener (type, listener) {
+    const list = windowListeners.get(type) ?? []
+    windowListeners.set(type, list.filter(item => item !== listener))
+  },
+}
 await import(pathToFileURL(fixture).href)
 
 const React = {
@@ -55,10 +67,13 @@ test('source no longer requires the host primitives package', () => {
   assert(!(manifest.dsh?.client?.inject ?? []).includes('@deepseek-ai/dsh-client-ui-primitives'), 'client inject still lists ui-primitives')
 })
 
-test('source no longer queries or targets host-owned DOM', () => {
+test('host DOM access is limited to the composer-hide CSS rule', () => {
   assert(!source.includes('document.querySelector'), 'document.querySelector remains')
-  assert(!source.includes('data-conversation-content'), 'host conversation DOM selector remains')
-  assert(!source.includes("data-conversation-region"), 'host conversation region selector remains')
+  assert(!source.includes('data-width-handle'), 'host width-handle selector remains')
+  const rule = "[data-conversation-content]:has(.dts-page) [data-conversation-region='composer'] { display: none; }"
+  assert(source.includes(rule), 'composer hide rule missing')
+  assert(source.split('data-conversation-content').length - 1 === 1, 'unexpected host content selector')
+  assert(source.split('data-conversation-region').length - 1 === 1, 'unexpected host composer selector')
 })
 
 test('MCP draft survives a server refresh while it is dirty', () => {
@@ -172,6 +187,25 @@ test('settings draft cache clears the discarded tab only', () => {
   testing.clearSettingsDraft('rules')
   testing.clearSettingsDraft('data')
   assert(cache.rules === null && cache.data === null, 'rules/data drafts were not discarded')
+})
+
+test('module-level beforeunload warns for cached drafts after slot unmount', () => {
+  const cache = testing.settingsDraftCache
+  cache.presets = null
+  cache.rules = null
+  cache.data = null
+  cache.mcp.clear()
+  const listener = (windowListeners.get('beforeunload') ?? [])[0]
+  assert(typeof listener === 'function', 'beforeunload listener was not registered')
+  let prevented = 0
+  const idle = { preventDefault () { prevented += 1 }, returnValue: undefined }
+  listener(idle)
+  assert(prevented === 0 && idle.returnValue === undefined, 'prompted without cached drafts')
+  cache.rules = { mode: 'suggest' }
+  const dirty = { preventDefault () { prevented += 1 }, returnValue: undefined }
+  listener(dirty)
+  assert(prevented === 1 && dirty.returnValue === '', 'cached draft was not protected')
+  cache.rules = null
 })
 
 console.log('')

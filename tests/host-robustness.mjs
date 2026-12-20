@@ -165,6 +165,15 @@ function rawZstdFrame (payload) {
   return Buffer.concat([header, block, body])
 }
 
+function speedUpTimeouts (delays) {
+  const original = globalThis.setTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => original(fn, delays.get(ms) ?? ms, ...args)
+  return {
+    original,
+    restore () { globalThis.setTimeout = original },
+  }
+}
+
 await test('profile names are collision-free while plain names stay stable', async () => {
   assert(profilePathKey({ name: 'desktop' }) === 'desktop', 'plain profile name changed')
   assert(profilePathKey({ name: 'my profile' }) !== profilePathKey({ name: 'my_profile' }), 'unsafe names collide')
@@ -235,8 +244,14 @@ await test('recount preserves previous statistics when the session listing fails
   writeStateFile(stateFile, {
     stats: { sessions: { S1: { tools: { read: { calls: 5, lastAt: 1 } }, days: {} } } },
   })
+  const home = scratch('recount-home')
+  const sessionDir = join(home, 'sessions', 'workspace-1', 'S2')
+  mkdirSync(sessionDir, { recursive: true })
+  writeFileSync(join(sessionDir, 'session.jsonl'), JSON.stringify({
+    type: 'tool/call', time: 1700000000000, data: { name: 'write' },
+  }) + '\n')
   const world = makeWorld({
-    profile: { name: 'recount', home: scratch('recount-home') },
+    profile: { name: 'recount', home },
     stateFile,
     services: {
       sessionQuery: {
@@ -250,6 +265,7 @@ await test('recount preserves previous statistics when the session listing fails
     assert(response.status === 500, 'listing failure was reported as success')
     const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
     assert(saved.stats.sessions.S1.tools.read.calls === 5, 'previous statistics were cleared')
+    assert(saved.stats.sessions.S2 === undefined, 'query failure fell through to the directory scanner')
     assert(saved.lastRecount.ok === false, 'failure was not recorded')
   } finally {
     await world.dispose()
@@ -311,6 +327,129 @@ await test('recount fallback decodes zstd frames and counts their events', async
     const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
     assert(saved.stats.sessions.S1.tools.read.calls === 1 && saved.stats.sessions.S1.tools.write.calls === 1, 'counted rows missing')
   } finally {
+    await world.dispose()
+  }
+})
+
+await test('recount falls back to sessionPersistence when sessionQuery listing fails', async () => {
+  const logFile = scratch('persistence-fallback.jsonl')
+  writeFileSync(logFile, JSON.stringify({
+    type: 'tool/call', time: 1700000000000, data: { name: 'read' },
+  }) + '\n')
+  const stateFile = scratch('recount-persistence-fallback.json')
+  writeStateFile(stateFile)
+  const world = makeWorld({
+    profile: { name: 'recount', home: scratch('recount-persistence-fallback-home') },
+    stateFile,
+    services: {
+      sessionQuery: {
+        async listSessions () { throw new Error('query listing exploded') },
+        async readSession () { return { events: [] } },
+      },
+      sessionPersistence: {
+        async list () {
+          return [{ header: { id: 'P1' }, location: { path: logFile } }]
+        },
+      },
+    },
+  })
+  try {
+    const response = await world.invoke('/plugins/dsh-tools-limit/recount', { method: 'POST', body: { scope: 'all' } })
+    assert(response.status === 200, 'fallback recount failed: ' + JSON.stringify(response.body))
+    assert(response.body.recount.sessions === 1 && response.body.recount.calls === 1, 'bad fallback counts: ' + JSON.stringify(response.body))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(saved.stats.sessions.P1.tools.read.calls === 1, 'persistence fallback row missing')
+  } finally {
+    await world.dispose()
+  }
+})
+
+await test('recount retries the state write after a transient lock', async () => {
+  const stateFile = scratch('recount-write-retry.json')
+  writeStateFile(stateFile)
+  const world = makeWorld({
+    profile: { name: 'retry', home: scratch('recount-write-retry-home') },
+    stateFile,
+    services: {
+      sessionQuery: {
+        async listSessions () { return [{ header: { id: 'S1' } }] },
+        async readSession () {
+          return { events: [{ type: 'tool/call', time: 1700000000000, data: { name: 'read' } }] }
+        },
+      },
+    },
+  })
+  const lock = `${stateFile}.lock`
+  writeFileSync(lock, 'held')
+  const timers = speedUpTimeouts(new Map([[3000, 25]]))
+  try {
+    const response = await world.invoke('/plugins/dsh-tools-limit/recount', { method: 'POST', body: { scope: 'all' } })
+    assert(response.status === 200 && response.body.recount.calls === 1, 'recount did not count the log')
+    const blocked = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(blocked.stats?.sessions?.S1 === undefined, 'the lock was not honored')
+    rmSync(lock, { force: true })
+    await new Promise(resolve => timers.original(resolve, 120))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(saved.stats.sessions.S1.tools.read.calls === 1, 'failed recount write was not retried')
+  } finally {
+    timers.restore()
+    rmSync(lock, { force: true })
+    await world.dispose()
+  }
+})
+
+await test('legacy state migration retries a failed write after a transient lock', async () => {
+  const home = scratch('migration-write-retry-home')
+  const legacy = join(home, 'dsh-tools-limit', 'state.json')
+  writeStateFile(legacy, { recount: { scope: 'all', rebuildCompactCount: false, onStart: false } })
+  const target = join(home, 'storages', 'dsh-tools-limit', 'migrate', 'state.json')
+  mkdirSync(dirname(target), { recursive: true })
+  const lock = `${target}.lock`
+  writeFileSync(lock, 'held')
+  const timers = speedUpTimeouts(new Map([[3000, 25]]))
+  const world = makeWorld({ profile: { name: 'migrate', home } })
+  try {
+    assert(!existsSync(target), 'migration overwrote the file despite the lock')
+    rmSync(lock, { force: true })
+    await new Promise(resolve => timers.original(resolve, 120))
+    assert(existsSync(target), 'migration write was not retried')
+    const saved = JSON.parse(readFileSync(target, 'utf8'))
+    assert(saved.recount.rebuildCompactCount === false, 'migrated state was not preserved')
+  } finally {
+    timers.restore()
+    rmSync(lock, { force: true })
+    await world.dispose()
+  }
+})
+
+await test('startup recount retries a transient listing failure with a bounded schedule', async () => {
+  const stateFile = scratch('startup-recount-retry.json')
+  writeStateFile(stateFile, { recount: { scope: 'all', rebuildCompactCount: true, onStart: true } })
+  let calls = 0
+  const timers = speedUpTimeouts(new Map([[1500, 20], [5000, 20], [15000, 20]]))
+  const world = makeWorld({
+    profile: { name: 'startup-retry', home: scratch('startup-retry-home') },
+    stateFile,
+    services: {
+      sessionQuery: {
+        async listSessions () {
+          calls += 1
+          if (calls === 1) throw new Error('temporary listing failure')
+          return [{ header: { id: 'R1' } }]
+        },
+        async readSession () {
+          return { events: [{ type: 'tool/call', time: 1700000000000, data: { name: 'read' } }] }
+        },
+      },
+    },
+  })
+  try {
+    await new Promise(resolve => timers.original(resolve, 200))
+    assert(calls >= 2, 'startup recount did not retry: ' + calls)
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(saved.lastRecount?.ok === true && saved.lastRecount.calls === 1, 'startup retry did not persist results: ' + JSON.stringify(saved.lastRecount))
+  } finally {
+    timers.restore()
     await world.dispose()
   }
 })

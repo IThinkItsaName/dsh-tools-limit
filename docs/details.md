@@ -7,7 +7,7 @@
 
 ## 界面（客户端半边）
 
-客户端自带 Button / Switch / SegmentedControl / Pill / Tag / Modal / Input / Checkbox / DisclosureRow 等控件与一份布局 CSS，只使用宿主主题 token（`--dsw-*`）和图标 sprite，不 `require` 任何宿主 Client 包，也不读取或定位宿主拥有的 DOM；没有独立状态，读写都走下面的 HTTP 路由。插件详情页的标题与简介来自 `locale/zh.json` 与 `locale/en.json`。
+客户端自带 Button / Switch / SegmentedControl / Pill / Tag / Modal / Input / Checkbox / DisclosureRow 等控件与一份布局 CSS，只使用宿主主题 token（`--dsw-*`）和图标 sprite，不 `require` 任何宿主 Client 包，也不通过 JS 查询或修改宿主拥有的 DOM；唯一例外是会话页用一条 CSS 规则隐藏宿主 composer（见下）。没有独立状态，读写都走下面的 HTTP 路由。插件详情页的标题与简介来自 `locale/zh.json` 与 `locale/en.json`。
 
 - **设置卡**（插件管理 → Toolbox 详情页，`plugins.bundle.config` 槽）：
   - 顶部启用条：停用会立即释放所有 deny；重新启用时默认让活动会话的移除等下次压缩，弹窗里可勾「立即应用到现有会话」。
@@ -15,12 +15,12 @@
   - MCP 服务器卡片按行组织「由 Toolbox 管理 / 自动加载 / 自动停止」，开关都有可见标签；服务器名旁用带语义色的标签显示本地化连接状态（已连接 / 连接中 / 连接失败等）与暂停、禁用状态，transport / 加载方式 / 工具数 / 活跃会话数作为元数据标签。修改任意字段后卡片显示「待保存」，`保存服务器` 在没有改动时禁用。工具区标题显示已选数量，超过 4 个工具时默认折叠，展开后提供全选 / 全不选；每行左侧的复选框只控制「加载此服务器时是否包含该工具」（`selected` 集合，仅对 Toolbox 托管的服务器生效），右侧三态 Pills 控制加载后的默认状态（未配置为常驻）。工具描述默认折叠，点击工具名或箭头展开/收起。
   - 没有服务器时显示带图标、说明与「暂无服务器」标记的引导式空态；宿主没有可用 MCP 管理器时只显示明确告警，不展示会误导人的空列表。
   - 数据页不再显示 `recount.scope`（页面按钮始终全量重算）；API 仍接受 `scope`。
-- 矩阵为草稿模型：`保存预设` 才写入 `/settings`；`还原为默认`（图标）写 `null` 删除该预设的单工具覆盖；`重置该预设` 批量写 `null`。设置只影响之后新建的会话。切换预设或切换到其它设置分区时若仍有未保存修改会先确认（规则、数据页的未保存改动也纳入同一机制）；MCP 卡片的未保存修改不会被后台刷新覆盖，页面关闭前的未保存修改会触发浏览器提示。站内切换到其它插件页导致设置槽位卸载时，草稿保留在客户端内存，返回设置页后可继续编辑；完整刷新页面仍会先提示。
+- 矩阵为草稿模型：`保存预设` 才写入 `/settings`；`还原为默认`（图标）写 `null` 删除该预设的单工具覆盖；`重置该预设` 批量写 `null`。设置只影响之后新建的会话。切换预设或切换到其它设置分区时若仍有未保存修改会先确认（规则、数据页的未保存改动也纳入同一机制）；MCP 卡片的未保存修改不会被后台刷新覆盖，页面关闭前的未保存修改会触发浏览器提示。站内切换到其它插件页导致设置槽位卸载时，草稿保留在客户端内存，返回设置页后可继续编辑；即使设置槽位已经卸载，只要内存中仍有草稿，完整刷新或关闭都会先提示。
   - 极简（`minimal`）、`ptc`、`chat` 不出现在预设下拉；标题下方只提示它们不参与工具管理。
   - 矩阵只列出当前预设作用域内可见、且属于本预设（或不属于任何预设）的工具，并逐行标注「预设内 / 预设外」：预设内工具默认常驻（`standard` 的 `plugin_manager` 默认按需），预设外工具跟随全局「预设外工具默认」（全新安装为按需）；官方 Timeline（`@deepseek-ai/dsh-timeline`）的 5 个工具默认常驻，不受该默认影响。某个工具只要在其它预设的声明里出现，就不计入本预设的可见列表。
   - 工具描述默认隐藏，列表保持紧凑；点击工具名称可展开/收起完整描述。默认按名称排序，工具栏提供排序（名称 / 来源 / 调用次数 / 已修改优先）。选择「来源」时按插件/Bundle 做二级分栏：DSH 官方稳定工具合并为「DSH 官方」一组；官方实验性插件按各自的 Bundle 合并组件包（组头为「DSH 实验性 · <插件标题>」，没有标题时回退 Bundle 包名；无法关联 Bundle 时回退来源包名）；第三方按已安装的 profile Bundle 分组（标题同样优先取本地化插件标题，缺省回退 Bundle 包名）；MCP 按 server 分组，未知来源排在最后。每组以带底色表头与左侧色条的次级卡片呈现，工具行缩进在卡片内，组头可收起/展开，并提供「统一设置」三态控件，把本组当前筛选出的可编辑工具统一设为常驻 / 按需 / 禁用（进入草稿）。组内状态一致时对应按钮选中，不一致时三个按钮都不选中。
 - **会话页**（会话顶部「工具管理」标签，`conversation.view` 槽，id `toolbox`，order 50）：
-- 这是整页视图，布局由宿主的会话视图槽位负责；使用宿主会话视图当前采用的 `data-conversation-composer-overlay` 属性标记整页内容，并为输入区高度预留底部空间。该属性当前未列入宿主公开文档，属于宿主内部视图约定（宿主据此隐藏会话列宽拖拽柄）；若未来宿主改变它，影响的是底部留白与拖拽柄的显示，不影响工具状态。插件不查询或隐藏宿主拥有的聊天输入区或拖拽柄。页面内容列最宽 920 px 并居中（与设置卡一致），滚动与页面背景仍由整页容器承担。
+- 这是整页视图，布局由宿主的会话视图槽位负责；使用宿主会话视图当前采用的 `data-conversation-composer-overlay` 属性标记整页内容，让视图占满并自行滚动（宿主据此隐藏会话列宽拖拽柄），CSS 仍保留 `--dsh-composer-height` 底部预留作为回退。DSH 0.3.0-rc.4 的 `conversation.view` 注册契约没有“隐藏 composer”的选项；为保持工具管理页干净，客户端在 `.dts-page` 挂载于会话内容内时用一条 CSS 规则隐藏宿主的 composer seat（含输入框、任务条与底部状态行），不改宿主文件、不用 JS 查询或移除宿主节点。该规则依赖宿主的 `data-conversation-content` 与 `data-conversation-region="composer"` 属性（见当前宿主 `ConversationContent.tsx`）；若未来宿主改这些属性或提供正式的隐藏选项，需要同步更新或移除这条规则。页面内容列最宽 920 px 并居中（与设置卡一致），滚动与页面背景仍由整页容器承担。
   - 顶栏显示预设、动态模式开关、自定义/跟随、压缩次数；每次打开重新拉 `/state.json?session=`。动态模式开关只改本会话的快照，不动其它策略。
   - 托管会话的标题「工具管理」旁有视图下拉，选项为「工具」与「MCP」，默认「工具」视图。切到「工具」时只显示模型权限、工具栏、建议、固定组与工具列表；切到「MCP」时只显示 MCP 服务器卡片，工具视图内容（包括待移除横幅与建议）全部隐藏。特殊预设不显示该下拉，保持只读标题。插件内所有下拉（预设选择、排序、会话视图）统一使用插件自带的菜单（随浅色/深色主题、选中项带对勾），不使用原生 `<select>`。
   - 工具卡片顶部有会话级开关「允许模型修改工具状态」：新会话的默认值由设置页「策略」的「全局默认 → 新会话允许模型修改工具状态」决定（默认关闭），本会话可单独覆盖；开启后模型可通过 `tools_manager` 把本会话未禁用的可配置工具在常驻 / 按需之间切换，只对本会话生效；详情见下文「模型修改工具状态权限」。
@@ -224,11 +224,11 @@ DSH 的 `tools.restrict()` 只过滤继承的工具；Agent 自身作用域贡�
 - 实时：监听 `session/event` 的 `tool/call`，按 `(session, tool)` 计数，并写按天桶。
 - 按会话分开统计：会话「工具管理」的工具行调用数、`trend` 与规则建议只使用该会话自己的 `(session, tool)` 计数与按天桶，不同会话互不影响；设置页 `overview` 的全局统计仍跨会话汇总。
 - 落盘：3 秒去抖；会话行是唯一真相，`stats.totals` / `stats.days` 是折叠出来的派生缓存。
-- **recount（从会话日志重算）**：优先通过宿主 `sessionQuery`（`listSessions` + `readSession`）读取已校验事件，覆盖 profile 自定义的 persistence 后端与最新日志格式；该服务不可用时回退到 `sessionPersistence.list()` 给出的 artifact 路径，最后才扫描 `<DSH_HOME>/sessions/<工作区>/<sessionId>/` 下的 `session[.vN].jsonl[.zstd]`（优先最高格式版本；回退路径的 zstd 多帧按帧头与块头解析，不按 magic 字节切帧，未压缩文件直接读）。重算每会话的调用数、成功压缩次数与已完成轮数；读取、解压与解析分批让出事件循环。旧实现同步扫描本机 141 MB / 47 个会话约 5 秒。
-  - `scope: "all"` 在零读取失败时全量替换统计；`scope: "workspace"` 只替换该会话所属工作区，其余行保留。名单列举失败时中止并保留全部旧统计；单个会话读取或解码失败时保留该会话旧行，并在 `lastRecount.failed` 计数（非零时 `partial: true`，继续保留旧行作为基底）。
+- **recount（从会话日志重算）**：优先通过宿主 `sessionQuery`（`listSessions` + `readSession`）读取已校验事件，覆盖 profile 自定义的 persistence 后端与最新日志格式；该服务缺失时回退到 `sessionPersistence.list()` 给出的 artifact 路径。`sessionQuery` 存在但 `listSessions` 失败时也会先尝试 `sessionPersistence`；两者都不可用时才扫描 `<DSH_HOME>/sessions/<工作区>/<sessionId>/` 下的 `session[.vN].jsonl[.zstd]`（优先最高格式版本；回退路径的 zstd 多帧按帧头与块头解析，不按 magic 字节切帧，未压缩文件直接读）。`sessionQuery` 失败且没有 `sessionPersistence` 时不改用默认目录扫描，以免指向另一个存储而清空统计。重算每会话的调用数、成功压缩次数与已完成轮数；读取、解压与解析分批让出事件循环。旧实现同步扫描本机 141 MB / 47 个会话约 5 秒。
+  - `scope: "all"` 在零读取失败时全量替换统计；`scope: "workspace"` 只替换该会话所属工作区，其余行保留。所有可用来源都无法列举名单时中止并保留全部旧统计；单个会话读取或解码失败时保留该会话旧行，并在 `lastRecount.failed` 计数（非零时 `partial: true`，继续保留旧行作为基底）。
   - `rebuildCompactCount`：用成功的 `compaction/end` 与 `reason.kind === "completed"` 的 `turn/end` 校正 `compactCount` 和 `turnCount`；`aborted` / `error` / `blocked` / `interrupted` 等结束原因不计入已完成轮数。
   - 重算期间仍会接收实时 `tool/call` / `turn/end` / `compaction/end`：新事件按时间戳并入快照，避免异步扫描结束时覆盖刚发生的计数。
-  - `onStart`：启动后 1.5 秒自动异步跑一次全量 recount，补上停机期间漏掉的调用；失败时记录日志并保留旧统计。
+  - `onStart`：启动后 1.5 秒自动异步跑一次全量 recount，补上停机期间漏掉的调用；失败时记录日志并保留旧统计，随后间隔 5 秒、15 秒最多再重试 2 次，仍失败则停止启动重试。
   - 设置与结果分开：`recount` 只存设置，`lastRecount` 存上一次运行的时间、范围、会话数、调用数、耗时、`ok`、`partial`、`failed` 与 `badLines`。
   - 已知缺口：重算开始时日志尾部可能还没 flush，重算开始前尚未落盘的调用仍可能少算；重算期间发生的事件会并入。
 
@@ -353,7 +353,7 @@ v12 → v13 迁移：移除 `defaults.loadLimit` 与每会话 `loadLimit`。`loa
 
 ## 兼容性
 
-- `engines.dsh: >=0.3.0-rc.4 <0.4.0`；当前实现需要宿主提供 `tools.getAll()` / `tools.names()`（0.3.0-rc.4 存在，0.2.x 不存在）以及 `@deepseek-ai/dsh-llm` 的投影 API，0.2.x 不在支持范围。宿主侧依赖 `webServer` / `agents` / `tools` 三个服务、`session/event` 事件与 `@deepseek-ai/dsh-scope`。`agentPresets` 用于在设置卡列出可用预设并用 `acquireScope(id)` 取得预设 generation 的作用域；预设内/外工具通过工具服务按 scope 的 `names()`（`known - restrictable`）与会话的作用域父链判定；预设归属无法取得时不会主动隐藏其它预设的工具。工具来源依赖 Cordis 的 `internal/get` 与 `tools.register` 包装；缺少该事件时仍使用静态官方表与已持久化的 `sources`。插件/Bundle 分组依赖 `pluginManager.listBundles()`；服务不可用时 `bundle` 为空并按来源包名分组。目标隐藏的新工具在不在最新请求头中时即时隐藏依赖 `tools/change` 事件；缺失时仍会在下一次 apply（页面操作或压缩）时按同一规则处理；已在请求头中的工具仍等成功压缩。`profileContext` 提供权威的 profile 名与 DSH home；`sessionQuery` / `sessionPersistence` 用于 recount 读取自定义持久化后端，两者缺失时回退到目录扫描。
+- `engines.dsh: >=0.3.0-rc.4 <0.4.0`；当前实现需要宿主提供 `tools.getAll()` / `tools.names()`（0.3.0-rc.4 存在，0.2.x 不存在）以及 `@deepseek-ai/dsh-llm` 的投影 API，0.2.x 不在支持范围。宿主侧依赖 `webServer` / `agents` / `tools` 三个服务、`session/event` 事件与 `@deepseek-ai/dsh-scope`。`agentPresets` 用于在设置卡列出可用预设并用 `acquireScope(id)` 取得预设 generation 的作用域；预设内/外工具通过工具服务按 scope 的 `names()`（`known - restrictable`）与会话的作用域父链判定；预设归属无法取得时不会主动隐藏其它预设的工具。工具来源依赖 Cordis 的 `internal/get` 与 `tools.register` 包装；缺少该事件时仍使用静态官方表与已持久化的 `sources`。插件/Bundle 分组依赖 `pluginManager.listBundles()`；服务不可用时 `bundle` 为空并按来源包名分组。目标隐藏的新工具在不在最新请求头中时即时隐藏依赖 `tools/change` 事件；缺失时仍会在下一次 apply（页面操作或压缩）时按同一规则处理；已在请求头中的工具仍等成功压缩。`profileContext` 提供权威的 profile 名与 DSH home；`sessionQuery` / `sessionPersistence` 用于 recount 读取自定义持久化后端，两者都缺失时回退到目录扫描；列举失败时保留旧统计，启动重算会按 1.5 秒 / 5 秒 / 15 秒的间隔最多尝试 3 次。
 - MCP 管理层是可选能力：宿主通过 `mcpManager.inventory()`（缺省回退 `list()` + `config.servers`）、`tools.names()` 与 `configEditor` 做服务器读取、当前注册过滤与 eager 转换。`tools_manager` 搜索和会话服务器视图在 manager 缺失时仍可运行，但会按无服务器处理；自动停服还需要 `mcpManager.pause`，宿主没有该接口时设置页显示提示并禁用自动停服，不会写配置。官方 0.3.0-rc.4 manager 仍没有 pause；Toolbox 0.6.3 起通过 `lib/mcp-pause-compat.js` 在运行时补齐它和脱敏 inventory，因此 DSH 更新覆盖 `app.asar` 不再丢失该能力。兼容层依赖当前 manager 的内部形状，未来 DSH 若改这些私有结构会跳过安装并回落到“暂停不可用”提示，届时需要按新版本调整兼容层。卸载时先释放 Toolbox 自己的租约；若仍有其它调用方持有暂停租约，卸载会拒绝，保留兼容层，等租约释放后由下次 Host 卸载/重启清理。
 - 官方 Timeline 的默认识别使用固定的 5 个工具名（与 `@deepseek-ai/dsh-timeline` 0.3.x 对齐）；若未来 DSH 给该插件增删工具名，需要同步这个名单。
 - 客户端半边不依赖 `@deepseek-ai/dsh-client-ui-primitives`，也不通过 `dsh.client.inject` 加载任何宿主 Client 包；控件与图标引用由 `lib/client.js` 自带，宿主只提供主题 token 与图标 sprite。`lib/client.js` 是手写纯 JS，无需构建。

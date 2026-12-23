@@ -185,7 +185,7 @@ test('settings draft cache clears the discarded tab only', () => {
   cache.tab = 'presets'
   cache.presets = { scope: 'standard', draft: { read: 'off' } }
   cache.rules = { mode: 'suggest' }
-  cache.data = { rebuild: true, onStart: true }
+  cache.data = { rebuild: true }
   cache.mcp.set('demo', { managed: true })
   testing.clearSettingsDraft('presets')
   assert(cache.presets === null, 'preset draft was not discarded')

@@ -422,20 +422,19 @@ await test('legacy state migration retries a failed write after a transient lock
   }
 })
 
-await test('startup recount retries a transient listing failure with a bounded schedule', async () => {
-  const stateFile = scratch('startup-recount-retry.json')
+await test('legacy onStart setting no longer triggers a startup recount', async () => {
+  const stateFile = scratch('startup-recount-legacy.json')
   writeStateFile(stateFile, { recount: { scope: 'all', rebuildCompactCount: true, onStart: true } })
   let calls = 0
   const timers = speedUpTimeouts(new Map([[1500, 20], [5000, 20], [15000, 20]]))
   const world = makeWorld({
-    profile: { name: 'startup-retry', home: scratch('startup-retry-home') },
+    profile: { name: 'startup-legacy', home: scratch('startup-legacy-home') },
     stateFile,
     services: {
       sessionQuery: {
         async listSessions () {
           calls += 1
-          if (calls === 1) throw new Error('temporary listing failure')
-          return [{ header: { id: 'R1' } }]
+          return [{ header: { id: 'LEGACY' } }]
         },
         async readSession () {
           return { events: [{ type: 'tool/call', time: 1700000000000, data: { name: 'read' } }] }
@@ -445,11 +444,159 @@ await test('startup recount retries a transient listing failure with a bounded s
   })
   try {
     await new Promise(resolve => timers.original(resolve, 200))
-    assert(calls >= 2, 'startup recount did not retry: ' + calls)
+    assert(calls === 0, 'startup automatically recounted legacy state: ' + calls)
     const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
-    assert(saved.lastRecount?.ok === true && saved.lastRecount.calls === 1, 'startup retry did not persist results: ' + JSON.stringify(saved.lastRecount))
+    assert(saved.lastRecount === undefined, 'startup wrote a recount result')
   } finally {
     timers.restore()
+    await world.dispose()
+  }
+})
+
+await test('runtime statistics stay per-session and totals are folded only by overview', async () => {
+  const stateFile = scratch('lazy-stats.json')
+  writeStateFile(stateFile)
+  const world = makeWorld({
+    profile: { name: 'lazy-stats', home: scratch('lazy-stats-home') },
+    stateFile,
+  })
+  try {
+    const emit = (type, data) => world.handlers['session/event']({ id: 'STATS_ONLY' }, { type, data, time: Date.now() })
+    emit('tool/call', { name: 'lazy_tool' })
+    emit('tool/call', { name: 'lazy_tool' })
+    const settings = await world.invoke('/plugins/dsh-tools-limit/settings', {
+      method: 'POST', body: { enabled: true },
+    })
+    assert(settings.status === 200, 'settings save failed: ' + JSON.stringify(settings.body))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(saved.stats.sessions.STATS_ONLY.tools.lazy_tool.calls === 2, 'runtime calls were not accumulated per session')
+    assert(!Object.hasOwn(saved.stats, 'totals') && !Object.hasOwn(saved.stats, 'days'), 'save still persisted derived statistics')
+    assert(!Object.hasOwn(saved.recount ?? {}, 'onStart'), 'legacy onStart was persisted')
+    const overview = await world.invoke('/plugins/dsh-tools-limit/overview')
+    assert(overview.status === 200, 'overview failed: ' + JSON.stringify(overview.body))
+    assert(overview.body.stats.totals.lazy_tool.calls === 2, 'overview did not fold per-session statistics')
+    const afterOverview = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(!Object.hasOwn(afterOverview.stats, 'totals'), 'overview persisted derived statistics')
+  } finally {
+    await world.dispose()
+  }
+})
+
+await test('overview excludes archived and missing sessions, drops missing rows, and keeps live sessions', async () => {
+  const stateFile = scratch('stats-scope.json')
+  writeStateFile(stateFile, {
+    stats: {
+      sessions: {
+        ACTIVE: { tools: { read: { calls: 4, lastAt: 1 } }, days: { '2026-12-24': { read: 4 } } },
+        ARCHIVED: { tools: { pwsh: { calls: 5, lastAt: 1 } }, days: { '2026-12-24': { pwsh: 5 } } },
+        DELETED: { tools: { web_search: { calls: 6, lastAt: 1 } }, days: { '2026-12-24': { web_search: 6 } } },
+        CHILD: { tools: { child_tool: { calls: 3, lastAt: 1 } }, days: { '2026-12-24': { child_tool: 3 } } },
+        SIDE: { tools: { side_tool: { calls: 7, lastAt: 1 } }, days: { '2026-12-24': { side_tool: 7 } } },
+        LIVE_ONLY: { tools: { read: { calls: 2, lastAt: 1 } }, days: { '2026-12-24': { read: 2 } } },
+      },
+    },
+  })
+  const world = makeWorld({
+    profile: { name: 'stats-scope', home: scratch('stats-scope-home') },
+    stateFile,
+    services: {
+      workspaceRegistry: { archivedSessionIds: ['ARCHIVED'] },
+      sessions: { list: () => [{ id: 'LIVE_ONLY' }] },
+      sessionQuery: {
+        async listSessions () {
+          return [
+            { header: { id: 'ACTIVE' } },
+            { header: { id: 'ARCHIVED' } },
+            { header: { id: 'CHILD', origin: 'subagent', parentSession: 'ARCHIVED' } },
+            { header: { id: 'SIDE', origin: 'side', parentSession: 'ARCHIVED' } },
+          ]
+        },
+        async readSession () {
+          return { events: [] }
+        },
+      },
+    },
+  })
+  try {
+    const overview = await world.invoke('/plugins/dsh-tools-limit/overview')
+    assert(overview.status === 200, 'overview failed: ' + JSON.stringify(overview.body))
+    const totals = overview.body.stats?.totals ?? {}
+    assert(totals.read?.calls === 6, 'active and live read calls were not folded: ' + JSON.stringify(totals))
+    assert(totals.pwsh === undefined, 'archived totals leaked into the overview')
+    assert(totals.web_search === undefined, 'deleted totals leaked into the overview')
+    assert(totals.child_tool === undefined, 'archived subagent totals leaked into the overview')
+    assert(totals.side_tool?.calls === 7, 'a side conversation under an archived session was wrongly excluded')
+    const day = overview.body.stats?.days?.['2026-12-24'] ?? {}
+    assert(day.read === 6, 'active and live day counts were not folded: ' + JSON.stringify(day))
+    assert(day.pwsh === undefined && day.web_search === undefined && day.child_tool === undefined,
+      'archived or deleted day counts leaked into the overview: ' + JSON.stringify(day))
+    const flush = await world.invoke('/plugins/dsh-tools-limit/settings', {
+      method: 'POST', body: { enabled: true },
+    })
+    assert(flush.status === 200, 'settings flush failed')
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(saved.stats.sessions.ACTIVE !== undefined && saved.stats.sessions.ARCHIVED !== undefined
+      && saved.stats.sessions.LIVE_ONLY !== undefined && saved.stats.sessions.CHILD !== undefined
+      && saved.stats.sessions.SIDE !== undefined, 'retained session rows were removed')
+    assert(saved.stats.sessions.DELETED === undefined, 'deleted session row was not removed')
+  } finally {
+    await world.dispose()
+  }
+})
+
+await test('archived sessions are skipped by live counting and recount, with stored rows retained', async () => {
+  const stateFile = scratch('archived-recount.json')
+  writeStateFile(stateFile, {
+    stats: {
+      sessions: {
+        ARCHIVED: { tools: { old_tool: { calls: 1, lastAt: 1 } }, days: {} },
+        CHILD: { tools: { old_child_tool: { calls: 2, lastAt: 1 } }, days: {} },
+      },
+    },
+  })
+  const world = makeWorld({
+    profile: { name: 'archived-recount', home: scratch('archived-recount-home') },
+    stateFile,
+    services: {
+      workspaceRegistry: { archivedSessionIds: ['ARCHIVED'] },
+      sessionQuery: {
+        async listSessions () {
+          return [
+            { header: { id: 'ARCHIVED' } },
+            { header: { id: 'CHILD', origin: 'subagent', parentSession: 'ARCHIVED' } },
+            { header: { id: 'ACTIVE' } },
+          ]
+        },
+        async readSession (id) {
+          return {
+            events: id === 'ACTIVE'
+              ? [{ type: 'tool/call', data: { name: 'read' }, time: Date.now() }]
+              : [{ type: 'tool/call', data: { name: 'ignored' }, time: Date.now() }],
+          }
+        },
+      },
+    },
+  })
+  try {
+    world.handlers['session/event'](
+      { id: 'ARCHIVED' },
+      { type: 'tool/call', data: { name: 'ignored_live' }, time: Date.now() },
+    )
+    const recounted = await world.invoke('/plugins/dsh-tools-limit/recount', {
+      method: 'POST', body: { scope: 'all' },
+    })
+    assert(recounted.status === 200 && recounted.body.recount.sessions === 1,
+      'recount did not skip the archived session: ' + JSON.stringify(recounted.body))
+    assert(recounted.body.recount.calls === 1,
+      'recount counted calls from an archived session: ' + JSON.stringify(recounted.body))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(saved.stats.sessions.ARCHIVED?.tools?.old_tool?.calls === 1, 'archived stats row was not preserved')
+    assert(saved.stats.sessions.CHILD?.tools?.old_child_tool?.calls === 2, 'archived subagent stats row was not preserved')
+    assert(saved.stats.sessions.ARCHIVED?.tools?.ignored_live === undefined, 'archived live call was counted')
+    assert(saved.stats.sessions.ARCHIVED?.tools?.ignored === undefined, 'archived recount entry was counted')
+    assert(saved.stats.sessions.CHILD?.tools?.ignored === undefined, 'archived subagent recount entry was counted')
+    assert(saved.stats.sessions.ACTIVE?.tools?.read?.calls === 1, 'active session was not recounted')
+  } finally {
     await world.dispose()
   }
 })

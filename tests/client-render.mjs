@@ -162,7 +162,7 @@ const rawData = {
   dynamic: { default: false, presets: {} },
   defaults: { unlisted: 'resident', allowModelState: false },
   rules: { mode: 'suggest', n: 3, turnN: 0, minCalls: 5, windowDays: 7, idleDays: 30 },
-  recount: { scope: 'all', rebuildCompactCount: true, onStart: true },
+  recount: { scope: 'all', rebuildCompactCount: true },
   lastRecount: { at: Date.now(), scope: 'all', sessions: 3, calls: 42, ms: 2040 },
   presets: { standard: { web_fetch: 'off' }, cordis: {} },
   availablePresets: [{ id: 'standard', name: 'Standard' }, { id: 'cordis', name: 'Cordis' }],
@@ -669,12 +669,12 @@ test('settings policy: model-state default for new sessions', SettingsCard, card
 
 test('settings data tab', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'data', null, null, false, false],
-  DataTab: [true, true, null],
-}, ['调用统计', '从会话日志重算', '从日志重算压缩次数与对话轮数', '启动时自动重算', '立即重算'])
+  DataTab: [true, null],
+}, ['调用统计', '按总调用次数排序，显示前 12 个工具；已归档和已删除的会话不计入', '从会话日志重算', '从日志重算压缩次数与对话轮数', '立即重算'], null, ['启动时自动重算'])
 
 test('settings data tab shows the pending recount operation', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'data', null, null, false, false],
-  DataTab: [true, true, 'recount'],
+  DataTab: [true, 'recount'],
 }, ['重算中…'], null, ['立即重算'])
 
 test('settings disabled state explains that settings cannot be changed', SettingsCard, cardProps, {

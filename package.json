@@ -1,6 +1,6 @@
 {
   "name": "dsh-tools-limit",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "description": "Manage tool visibility in DeepSeek Harness per preset and session: resident, on-demand or disabled tools, with MCP controls and call statistics.",
   "license": "MIT",

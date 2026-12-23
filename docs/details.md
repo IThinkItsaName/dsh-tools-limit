@@ -232,13 +232,16 @@ DSH 的 `tools.restrict()` 只过滤继承的工具；Agent 自身作用域贡�
 
 - 实时：监听 `session/event` 的 `tool/call`，按 `(session, tool)` 计数，并写按天桶。
 - 按会话分开统计：会话「工具管理」的工具行调用数、`trend` 与规则建议只使用该会话自己的 `(session, tool)` 计数与按天桶，不同会话互不影响；设置页 `overview` 的全局统计仍跨会话汇总。
-- 落盘：3 秒去抖；会话行是唯一真相，`stats.totals` / `stats.days` 是折叠出来的派生缓存。
-- **recount（从会话日志重算）**：优先通过宿主 `sessionQuery`（`listSessions` + `readSession`）读取已校验事件，覆盖 profile 自定义的 persistence 后端与最新日志格式；该服务缺失时回退到 `sessionPersistence.list()` 给出的 artifact 路径。`sessionQuery` 存在但 `listSessions` 失败时也会先尝试 `sessionPersistence`；两者都不可用时才扫描 `<DSH_HOME>/sessions/<工作区>/<sessionId>/` 下的 `session[.vN].jsonl[.zstd]`（优先最高格式版本；回退路径的 zstd 多帧按帧头与块头解析，不按 magic 字节切帧，未压缩文件直接读）。`sessionQuery` 失败且没有 `sessionPersistence` 时不改用默认目录扫描，以免指向另一个存储而清空统计。重算每会话的调用数、成功压缩次数与已完成轮数；读取、解压与解析分批让出事件循环。旧实现同步扫描本机 141 MB / 47 个会话约 5 秒。
-  - `scope: "all"` 在零读取失败时全量替换统计；`scope: "workspace"` 当前实现按 `session` 只重算并替换该会话行（API 仍保留 `workspace` 名称），其余行保留。所有可用来源都无法列举名单时中止并保留全部旧统计；单个会话读取或解码失败时保留该会话旧行，并在 `lastRecount.failed` 计数（非零时 `partial: true`，继续保留旧行作为基底）。
+- 归档：从官方 Workspace registry 读取 `ctx.get('workspaceRegistry')?.archivedSessionIds`；排除直接归档会话，以及沿 `SessionHeader.origin === "subagent"` 的 `parentSession` 链属于已归档会话的后代（与 DSH `ArchivedSessionGate` 一致）。`origin: "side"` 的分叉会话按独立会话处理。归档行保留在 `stats.sessions` 中，取消归档后恢复；直接归档会话的新 `tool/call` 不再计数。
+- 删除/不存在：设置页 `overview` 获取时用 `sessionQuery` / `sessionPersistence` 的权威列表核对（不回退到默认目录扫描）。仍存活（`ctx.agents` / `ctx.sessions`）或在列表中的会话保留；确认不在任何来源的统计行会从 `stats.sessions` 删除并安排保存。列表服务不可用或读取失败时不猜测、不删除。当前 DSH 0.3.0-rc.5 没有会话删除接口，会话日志也不会被 DSH 删除；该路径针对日志被外部移除或未来真正删除后的会话消失。
+- 落盘：3 秒去抖；会话行是唯一真相。`overview` 每次从各会话行合并出 `stats.totals` / `stats.days` 供设置页展示，只在进入设置页或点击相关按钮时计算，不再写回状态文件。保存时也不再重新折叠。
+- **手动 recount（从会话日志重算）**：优先通过宿主 `sessionQuery`（`listSessions` + `readSession`）读取已校验事件，覆盖 profile 自定义的 persistence 后端与最新日志格式；该服务缺失时回退到 `sessionPersistence.list()` 给出的 artifact 路径。`sessionQuery` 存在但 `listSessions` 失败时也会先尝试 `sessionPersistence`；两者都不可用时才扫描 `<DSH_HOME>/sessions/<工作区>/<sessionId>/` 下的 `session[.vN].jsonl[.zstd]`（优先最高格式版本；回退路径的 zstd 多帧按帧头与块头解析，不按 magic 字节切帧，未压缩文件直接读）。`sessionQuery` 失败且没有 `sessionPersistence` 时不改用默认目录扫描，以免指向另一个存储而清空统计。重算每会话的调用数、成功压缩次数与已完成轮数；读取、解压与解析分批让出事件循环。旧实现同步扫描本机 141 MB / 47 个会话约 5 秒。
+  - `scope: "all"` 在零读取失败时全量替换统计（保留仍在会话列表中的已归档行，移除不存在的行）；`scope: "workspace"` 当前实现按 `session` 只重算并替换该会话行（API 仍保留 `workspace` 名称），其余行保留。所有可用来源都无法列举名单时中止并保留全部旧统计；单个会话读取或解码失败时保留该会话旧行，并在 `lastRecount.failed` 计数（非零时 `partial: true`，继续保留旧行作为基底）。
+  - 重算开始前会排除归档会话及其子代理后代，不读取它们的日志；归档行的原有统计保留（仅当对应会话仍在本次发现的列表里）。不具备 `SessionHeader` 的目录回退路径只能识别直接归档 ID，无法遍历子代理父链。
   - `rebuildCompactCount`：用成功的 `compaction/end` 与 `reason.kind === "completed"` 的 `turn/end` 校正 `compactCount` 和 `turnCount`；`aborted` / `error` / `blocked` / `interrupted` 等结束原因不计入已完成轮数。
   - 重算期间仍会接收实时 `tool/call` / `turn/end` / `compaction/end`：新事件按时间戳并入快照，避免异步扫描结束时覆盖刚发生的计数。
-  - `onStart`：启动后 1.5 秒自动异步跑一次全量 recount，补上停机期间漏掉的调用；失败时记录日志并保留旧统计，随后间隔 5 秒、15 秒最多再重试 2 次，仍失败则停止启动重试。
-  - 设置与结果分开：`recount` 只存设置，`lastRecount` 存上一次运行的时间、范围、会话数、调用数、耗时、`ok`、`partial`、`failed` 与 `badLines`。
+  - 启动时不再自动扫描历史会话。统计只在会话运行时增量累积，空闲会话不产生统计。要补齐 Toolbox 停用期间或安装之前的历史，只能由用户点击「立即重算」或明确调用 `/recount`；重算用日志结果重建并替换对应会话行，不与实时计数重复相加。
+  - 设置与结果分开：`recount` 只存手动重算设置（`scope`、`rebuildCompactCount`），`lastRecount` 存上一次运行的时间、范围、会话数、调用数、耗时、`ok`、`partial`、`failed` 与 `badLines`。
   - 已知缺口：重算开始时日志尾部可能还没 flush，重算开始前尚未落盘的调用仍可能少算；重算期间发生的事件会并入。
 
 ## 自动规则（只建议，不自动应用）
@@ -256,13 +259,13 @@ DSH 的 `tools.restrict()` 只过滤继承的工具；Agent 自身作用域贡�
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/plugins/dsh-tools-limit/state.json?session=` | 会话视图（工具目录含 `inContext`/`pendingHide`/`pendingLoad`/`pendingNextRemove`/`protected`/`unmanageable`/`native`/`residentByDefault`/`source`/`official`/`experimental`/`bundle`、`allowModelState`、`pendingRemovals`/`pendingLoads`/`pendingNextRemovals`、`managed`、`mcpServers`、`mcpPauseSupported`、统计、建议、规则） |
-| GET | `/plugins/dsh-tools-limit/overview` | 设置页数据：预设/默认/规则/recount、`availablePresets`（来自 `agentPresets.list()`，仅过滤 `chat`/`minimal`，包含 PTC 系预设）、`excludedPresets`、`presetTools`（每个可用预设的预设内工具名；PTC 去掉 `run_code`）、`presetVisible`（每个预设作用域可见、且不是其它预设专属的工具名）、`presetToolDefaults`（按预设声明的内置默认工具状态，例如 `standard.plugin_manager = "on-demand"`）、工具全集、`mcpServers`（官方管理器当前服务器 + Toolbox 策略 + 已知工具；每行 `stale: true` 表示已不在官方 inventory，只剩 Toolbox 配置）、`mcpManagerAvailable`、`mcpPauseSupported`、统计、`persistence`（`writesBlocked`、`lastWriteError`、冲突副本信息与迁移/恢复来源） |
+| GET | `/plugins/dsh-tools-limit/overview` | 设置页数据：预设/默认/规则/recount、`availablePresets`（来自 `agentPresets.list()`，仅过滤 `chat`/`minimal`，包含 PTC 系预设）、`excludedPresets`、`presetTools`（每个可用预设的预设内工具名；PTC 去掉 `run_code`）、`presetVisible`（每个预设作用域可见、且不是其它预设专属的工具名）、`presetToolDefaults`（按预设声明的内置默认工具状态，例如 `standard.plugin_manager = "on-demand"`）、工具全集、`mcpServers`（官方管理器当前服务器 + Toolbox 策略 + 已知工具；每行 `stale: true` 表示已不在官方 inventory，只剩 Toolbox 配置）、`mcpManagerAvailable`、`mcpPauseSupported`、统计（仅含未归档且仍存在的会话）、`persistence`（`writesBlocked`、`lastWriteError`、冲突副本信息与迁移/恢复来源） |
 | POST | `/plugins/dsh-tools-limit/apply` | `{ session, tools, immediate? }`；`{ session, undo: [name] }` 撤销待生效修改；`{ session, mode: "follow", immediate? }` 重置为预设；未受管会话（`chat`/`minimal`、未激活的 PTC）为 no-op |
 | POST | `/plugins/dsh-tools-limit/model-state` | `{ session, allowModelState: boolean }`：切换该会话是否允许模型通过 `tools_manager set` 修改未禁用工具的状态，以及是否允许 `unload servers`；未受管会话拒绝 |
 | POST | `/plugins/dsh-tools-limit/dynamic` | `{ session, dynamic: boolean }`：切换该会话快照里的动态模式；关→开按进入动态模式对齐，不修改其它策略；Toolbox 停用或未受管会话拒绝 |
 | POST | `/plugins/dsh-tools-limit/apply-all` | `{ tools, immediate? }`（可选 `preset` 为旧调用方过滤）；不传 `preset` 时作用于所有活动受管会话，每个会话只写入自己目录中实际存在且可管理的工具；`immediate: true` 立即应用移除 |
-| POST | `/plugins/dsh-tools-limit/settings` | `{ enabled?, dynamicDefault?, dynamicPresets?, unlisted?, allowModelStateDefault?, ptcExperimental?, rules?, recount?, preset?, tools?, immediate? }`；`dynamicPresets: { [preset]: true\|false\|null }`（`null` 删除覆盖）；`unlisted` 只影响预设外工具；`preset` + `tools` 里值为 `null` 的工具删除该预设覆盖、回到跟随默认；受保护工具与 `chat`/`minimal` 跳过，PTC 预设可写；普通设置改动只影响新会话，`enabled` 与 `ptcExperimental` 例外（立即重新应用到活动会话） |
-| POST | `/plugins/dsh-tools-limit/recount` | `{ scope?, session?, rebuildCompactCount? }`；`scope: "workspace"` 需要 `session`，当前按该会话重算并替换一行 |
+| POST | `/plugins/dsh-tools-limit/settings` | `{ enabled?, dynamicDefault?, dynamicPresets?, unlisted?, allowModelStateDefault?, ptcExperimental?, rules?, recount?, preset?, tools?, immediate? }`；`recount` 只接受 `scope` / `rebuildCompactCount`（旧 `onStart` 忽略）；`dynamicPresets: { [preset]: true\|false\|null }`（`null` 删除覆盖）；`unlisted` 只影响预设外工具；`preset` + `tools` 里值为 `null` 的工具删除该预设覆盖、回到跟随默认；受保护工具与 `chat`/`minimal` 跳过，PTC 预设可写；普通设置改动只影响新会话，`enabled` 与 `ptcExperimental` 例外（立即重新应用到活动会话） |
+| POST | `/plugins/dsh-tools-limit/recount` | `{ scope?, session?, rebuildCompactCount? }`；`scope: "workspace"` 需要 `session`，当前按该会话重算并替换一行；归档会话及其子代理后代不参与重算 |
 | POST | `/plugins/dsh-tools-limit/suggest` | `{ session }`，立刻重算该会话的规则建议 |
 | POST | `/plugins/dsh-tools-limit/mcp-settings` | `{ server, managed?, autoLoad?, autoStopMinutes?, selected?, tools? }`；`selected: null` 表示全选，`tools` 中值 `null` 删除逐工具默认；`managed: true` 且管理器仍为 on-demand 时先做 eager 转换。修改只影响新会话的 autoLoad 与之后加载，现有会话的显式记录不变。传入已移除的 `loadLimit` 会返回 400 |
 | POST | `/plugins/dsh-tools-limit/mcp-cleanup` | 清理已从官方 MCP inventory 移除的服务器：删除对应的 `mcp.servers` 配置、每会话 `mcp` 加载记录，以及 `loaded`/`knownTools` 中属于这些服务器的工具名；保留工具策略与调用统计。宿主没有 MCP manager 时返回 400，manager 存在但 inventory 读取失败时返回 503，均拒绝清理。客户端在调用前要求确认并列出删除范围 |
@@ -326,12 +329,10 @@ DSH 的 `tools.restrict()` 只过滤继承的工具；Agent 自身作用域贡�
     }
   },
   "stats": {
-    "sessions": { "session-…": { "tools": { "read": { "calls": 1, "lastAt": 0 } }, "days": { "2026-12-12": { "read": 1 } } } },
-    "totals": {},  // 派生
-    "days": {}     // 派生
+    "sessions": { "session-…": { "tools": { "read": { "calls": 1, "lastAt": 0 } }, "days": { "2026-12-12": { "read": 1 } } } }
   },
   "rules": { "mode": "suggest", "n": 3, "turnN": 0, "minCalls": 5, "windowDays": 7, "idleDays": 30 },
-  "recount": { "scope": "all", "rebuildCompactCount": true, "onStart": true },   // 设置
+  "recount": { "scope": "all", "rebuildCompactCount": true },   // 手动重算设置
   "lastRecount": { "at": 0, "scope": "all", "sessions": 0, "calls": 0, "ms": 0 }, // 上次结果
   "suggestions": {},
   "sources": { "plugin_manager": "@deepseek-ai/dsh-plugin-manager" }, // 学习到的工具来源（只保留字符串）

@@ -1750,7 +1750,8 @@ function writeStateWith (file, extra = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// 0.7.11: unload releases the save, startup-recount and route-retry timers.
+// 0.7.11: unload releases the save and route-retry timers; the old startup
+// recount timer is intentionally gone.
 // ---------------------------------------------------------------------------
 {
   const savedEnv = snapshotEnv()
@@ -1799,9 +1800,9 @@ function writeStateWith (file, extra = {}) {
     })
     const before = [...active.values()]
     check(
-      'save, startup recount and route retry timers are pending before unload',
+      'save and route retry timers are pending before unload; startup recount is not scheduled',
       before.some(timer => timer.kind === 'timeout' && timer.ms === 3000) &&
-        before.some(timer => timer.kind === 'timeout' && timer.ms === 1500) &&
+        !before.some(timer => timer.kind === 'timeout' && timer.ms === 1500) &&
         before.some(timer => timer.kind === 'interval' && timer.ms === 500),
       JSON.stringify(before),
     )

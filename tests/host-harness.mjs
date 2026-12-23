@@ -370,6 +370,23 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
       && p.servers?.type === 'array' && p.servers?.items?.type === 'string'
       && p.tools?.type === 'object' && p.tools?.additionalProperties === true,
       JSON.stringify({ names: p.names, servers: p.servers, tools: p.tools }))
+    const definition = defs.get('tools_manager')
+    const actions = Array.isArray(p.action?.enum) ? p.action.enum : []
+    check('tools_manager advertises only its real actions and safe state values',
+      actions.includes('set') && !actions.includes('clear')
+      && String(p.tools?.description ?? '').includes('resident|on-demand')
+      && !String(p.tools?.description ?? '').includes('off')
+      && !String(definition?.description ?? '').includes('prototype')
+      && String(p.immediate?.description ?? '').includes('load')
+      && String(p.immediate?.description ?? '').includes('unload')
+      && String(p.immediate?.description ?? '').includes('set')
+      && String(definition?.description ?? '').includes('at most 5 results'),
+      JSON.stringify({
+        actions,
+        tools: p.tools?.description,
+        immediate: p.immediate?.description,
+        description: definition?.description,
+      }))
   }
   check('initial deny from preset', JSON.stringify(denyOf('A')) === JSON.stringify(['web_fetch', 'web_search']), JSON.stringify(denyOf('A')))
   check('manager protected + resident', toolOf(v, 'tools_manager')?.protected === true && toolOf(v, 'tools_manager')?.state === 'resident', JSON.stringify(toolOf(v, 'tools_manager')))

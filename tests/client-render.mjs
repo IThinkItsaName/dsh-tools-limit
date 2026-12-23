@@ -538,7 +538,7 @@ test('settings policy: preset menu opens with available presets', SettingsCard, 
 test('settings policy: preset standard with overrides and draft', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['standard', { web_fetch: 'off', web_search: 'on-demand' }, '', false, false, null, 'name', {}],
-}, ['预设', '预设覆盖', 'web_fetch', 'web_search', '保存预设', '重置该预设', '应用到同预设的活动会话'])
+}, ['预设', '预设覆盖', 'web_fetch', 'web_search', '保存预设', '重置该预设', '应用到所有活动会话'])
 
 test('settings policy: only-changed empty view', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],

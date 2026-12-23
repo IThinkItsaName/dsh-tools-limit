@@ -717,6 +717,30 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   defs.set('plugin_market', { name: 'plugin_market', description: 'official experimental plugin market' })
   presetNatives.slow.add('slow_only')
   const ov = (await invoke('/plugins/dsh-tools-limit/overview')).body
+  createAgent('APPLY_SLOW', 'slow')
+  scopeEvents['agent/created']({ agent: agents.get('APPLY_SLOW') })
+  createAgent('APPLY_STD', 'standard')
+  scopeEvents['agent/created']({ agent: agents.get('APPLY_STD') })
+  const applyAllResult = await invoke('/plugins/dsh-tools-limit/apply-all', {
+    method: 'POST',
+    body: { tools: { slow_only: 'off', web_fetch: 'off' } },
+  })
+  const slowApplied = stateOf().sessions.APPLY_SLOW?.tools ?? {}
+  const stdApplied = stateOf().sessions.APPLY_STD?.tools ?? {}
+  check(
+    'apply-all crosses presets and filters each session by its own tools',
+    Array.isArray(applyAllResult.body.applied)
+      && applyAllResult.body.applied.includes('APPLY_SLOW')
+      && applyAllResult.body.applied.includes('APPLY_STD')
+      && slowApplied.slow_only === 'off' && slowApplied.web_fetch === 'off'
+      && stdApplied.web_fetch === 'off' && !Object.hasOwn(stdApplied, 'slow_only'),
+    JSON.stringify({ applied: applyAllResult.body.applied, slow: slowApplied, standard: stdApplied }),
+  )
+  for (const id of ['APPLY_SLOW', 'APPLY_STD']) {
+    agents.delete(id)
+    scopeEvents['agent/disposed']?.({ agent: { id } })
+    delete stateOf().sessions[id]
+  }
   createAgent('Z', 'standard')
   scopeEvents['agent/created']({ agent: agents.get('Z') })
   const vStd = await view('Z')

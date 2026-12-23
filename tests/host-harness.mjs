@@ -102,6 +102,21 @@ function presetScope (preset) {
   return scope
 }
 
+function scopePresetId (scope) {
+  if (scope === undefined || scope === null) return undefined
+  if (typeof scope.__preset === 'string') return scope.__preset
+  const parent = scope.__scopeKey?.__scopeParent
+  if (parent !== undefined && typeof parent.__preset === 'string') return parent.__preset
+  if (scope.session !== undefined && typeof scope.session.preset === 'string') return scope.session.preset
+  return undefined
+}
+
+function scopeDefs (scope) {
+  const preset = scopePresetId(scope)
+  if (preset === undefined) return [...defs.values()]
+  return [...defs.values()].filter(def => def.name !== 'run_code' || preset === 'ptc' || preset === 'ops-ptc')
+}
+
 function createAgent (id, preset) {
   const deny = new Set()
   const externalDeny = new Set()
@@ -251,6 +266,12 @@ const services = {
       [Symbol.asyncDispose]: async () => {},
     }),
     inspectCompositions (ctx) {
+      if (ctx === undefined) {
+        return [
+          { id: 'ptc', modules: [{ moduleName: '@deepseek-ai/dsh-tool-registry-ptc' }], leakedServices: [] },
+          { id: 'ops-ptc', modules: [{ moduleName: '@deepseek-ai/dsh-tool-registry-ptc' }], leakedServices: [] },
+        ]
+      }
       const parent = ctx?.__scopeKey?.__scopeParent
       if (parent === undefined || (parent.__preset !== 'ptc' && parent.__preset !== 'ops-ptc')) return []
       return [{ id: parent.__preset, modules: [{ moduleName: '@deepseek-ai/dsh-tool-registry-ptc' }], leakedServices: [] }]
@@ -269,11 +290,11 @@ const services = {
   },
   tools: {
     register (def) { defs.set(def.name, def); return () => { defs.delete(def.name) } },
-    getAll: () => [...defs.values()],
+    getAll: scope => scopeDefs(scope),
     registered: name => defs.get(name),
     names (scope) {
       const native = scope?.__native ?? new Set()
-      const known = new Set([...defs.keys(), ...native])
+      const known = new Set([...scopeDefs(scope).map(def => def.name), ...native])
       const restrictable = new Set([...known].filter(name => !native.has(name)))
       return { known, restrictable }
     },
@@ -549,8 +570,8 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
 {
   const overview = (await invoke('/plugins/dsh-tools-limit/overview')).body
   const ids = (overview.availablePresets ?? []).map(preset => preset.id)
-  check('overview maps available presets without special ones', JSON.stringify(ids) === JSON.stringify(['standard', 'slow', 'legacy', 'only-name']), JSON.stringify(overview.availablePresets))
-  check('overview reports excluded presets', JSON.stringify(overview.excludedPresets) === JSON.stringify(['chat', 'minimal', 'ptc']), JSON.stringify(overview.excludedPresets))
+  check('overview maps available presets including PTC', JSON.stringify(ids) === JSON.stringify(['standard', 'ptc', 'slow', 'legacy', 'only-name']), JSON.stringify(overview.availablePresets))
+  check('overview reports only chat and minimal as excluded presets', JSON.stringify(overview.excludedPresets) === JSON.stringify(['chat', 'minimal']), JSON.stringify(overview.excludedPresets))
   check('overview keeps preset metadata', overview.availablePresets?.find(preset => preset.id === 'standard')?.name === 'Standard' && overview.availablePresets?.find(preset => preset.id === 'legacy')?.default === true, JSON.stringify(overview.availablePresets))
   check('overview marks protected tools', toolOf(overview, 'tools_manager')?.protected === true && toolOf(overview, 'pwsh')?.protected === false && overview.tools?.every(entry => typeof entry.protected === 'boolean'), JSON.stringify(overview.tools?.map(entry => [entry.name, entry.protected])))
   check('overview marks official timeline tools as default resident', toolOf(overview, 'timeline_tree')?.residentByDefault === true && toolOf(overview, 'web_fetch')?.residentByDefault === false, JSON.stringify(overview.tools?.find(entry => entry.name === 'timeline_tree')))
@@ -574,21 +595,36 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   check('removed preset override falls back to default', stateOf().sessions.H.snapshot?.policy?.web_fetch === undefined && stateOf().sessions.H.snapshot?.unlisted === 'resident', JSON.stringify(stateOf().sessions.H.snapshot))
 }
 
-// 11. special presets: never configurable, sessions left as if the plugin were absent
+// 11. chat/minimal stay special; PTC presets can be configured but remain
+// unmanaged until the PTC switch and route capability allow them.
 {
   check('state is version 13 after load', stateOf().version === 13, String(stateOf().version))
-  check('excluded preset config dropped on load', !Object.hasOwn(stateOf().presets, 'ptc') && !Object.hasOwn(stateOf().presets, 'chat') && !Object.hasOwn(stateOf().presets, 'minimal') && !Object.hasOwn(stateOf().dynamic.presets, 'ptc') && !Object.hasOwn(stateOf().dynamic.presets, 'chat') && !Object.hasOwn(stateOf().dynamic.presets, 'minimal'), JSON.stringify({ presets: Object.keys(stateOf().presets), dynamic: stateOf().dynamic.presets }))
+  check(
+    'chat/minimal config dropped on load while PTC config is preserved',
+    !Object.hasOwn(stateOf().presets, 'chat') && !Object.hasOwn(stateOf().presets, 'minimal')
+      && !Object.hasOwn(stateOf().dynamic.presets, 'chat') && !Object.hasOwn(stateOf().dynamic.presets, 'minimal')
+      && stateOf().presets.ptc?.read === 'off' && stateOf().dynamic.presets.ptc === false,
+    JSON.stringify({ presets: Object.keys(stateOf().presets), dynamic: stateOf().dynamic.presets }),
+  )
 
   await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { preset: 'ptc', tools: { pwsh: 'off' } } })
   await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { dynamicPresets: { ptc: true, chat: true, minimal: true } } })
-  check('excluded preset writes are ignored', !Object.hasOwn(stateOf().presets, 'ptc') && !Object.hasOwn(stateOf().dynamic.presets, 'ptc') && !Object.hasOwn(stateOf().dynamic.presets, 'chat') && !Object.hasOwn(stateOf().dynamic.presets, 'minimal'), JSON.stringify({ presets: Object.keys(stateOf().presets), dynamic: stateOf().dynamic.presets }))
+  check(
+    'PTC preset writes are accepted while chat/minimal writes are ignored',
+    stateOf().presets.ptc?.pwsh === 'off' && stateOf().dynamic.presets.ptc === true
+      && !Object.hasOwn(stateOf().presets, 'chat') && !Object.hasOwn(stateOf().presets, 'minimal')
+      && !Object.hasOwn(stateOf().dynamic.presets, 'chat') && !Object.hasOwn(stateOf().dynamic.presets, 'minimal'),
+    JSON.stringify({ presets: Object.keys(stateOf().presets), dynamic: stateOf().dynamic.presets }),
+  )
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { preset: 'ptc', tools: { read: null, pwsh: null } } })
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { dynamicPresets: { ptc: null } } })
 
   createAgent('X', 'ptc')
   scopeEvents['agent/created']({ agent: agents.get('X') })
   const vx = await view('X')
   check('special preset session is unmanaged', vx.managed === false && vx.dynamic === false && toolOf(vx, 'tools_manager')?.state === 'off', JSON.stringify({ managed: vx.managed, dynamic: vx.dynamic, manager: toolOf(vx, 'tools_manager')?.state }))
   check('special preset keeps native tools resident', toolOf(vx, 'pwsh')?.state === 'resident' && toolOf(vx, 'read')?.state === 'resident' && denyOf('X').join(',') === 'tools_manager', JSON.stringify({ pwsh: toolOf(vx, 'pwsh')?.state, read: toolOf(vx, 'read')?.state, deny: denyOf('X') }))
-  check('special preset history override was dropped', !Object.hasOwn(stateOf().presets, 'ptc'))
+  check('PTC preset config can be cleared again', Object.keys(stateOf().presets.ptc ?? {}).length === 0, JSON.stringify(stateOf().presets.ptc))
 
   // Creation only schedules a save; persist it before inspecting the session row.
   await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
@@ -620,7 +656,7 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     'overview reports native tools per managed preset',
     JSON.stringify(overview.presetTools?.standard) === JSON.stringify(['pwsh', 'read']) &&
       JSON.stringify(overview.presetTools?.legacy) === JSON.stringify(['pwsh', 'read']) &&
-      !Object.hasOwn(overview.presetTools ?? {}, 'ptc') &&
+      JSON.stringify(overview.presetTools?.ptc) === JSON.stringify(['pwsh', 'read']) &&
       !Object.hasOwn(overview.presetTools ?? {}, 'chat'),
     JSON.stringify(overview.presetTools),
   )
@@ -628,7 +664,7 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     'overview reports the visible tools of each preset scope',
     Array.isArray(overview.presetVisible?.standard) && overview.presetVisible.standard.includes('pwsh') &&
       overview.presetVisible.standard.includes('web_fetch') && overview.presetVisible.standard.includes('tools_manager') &&
-      !Object.hasOwn(overview.presetVisible ?? {}, 'ptc'),
+      overview.presetVisible.ptc?.includes('web_search') && overview.presetVisible.ptc?.includes('tools_manager'),
     JSON.stringify(overview.presetVisible),
   )
 
@@ -2834,6 +2870,21 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     JSON.stringify({ managed: (await view(opsId)).managed, deny: denyOf(opsId) }),
   )
   defs.set('run_code', { name: 'run_code', description: 'PTC program entry' })
+  const ptcOverview = (await invoke('/plugins/dsh-tools-limit/overview')).body
+  check(
+    'overview exposes a PTC preset binding list without run_code',
+    ptcOverview.availablePresets?.some(preset => preset.id === 'ptc' && preset.ptc === true)
+      && ptcOverview.presetVisible?.ptc?.includes('web_search')
+      && ptcOverview.presetVisible?.ptc?.includes('read')
+      && !ptcOverview.presetVisible?.ptc?.includes('run_code')
+      && ptcOverview.presetTools?.ptc?.includes('read')
+      && !ptcOverview.presetTools?.ptc?.includes('run_code'),
+    JSON.stringify({
+      meta: ptcOverview.availablePresets?.find(preset => preset.id === 'ptc'),
+      visible: ptcOverview.presetVisible?.ptc,
+      native: ptcOverview.presetTools?.ptc,
+    }),
+  )
   const id = 'PTC1'
   const agent = createAgent(id, 'ptc')
   scopeEvents['agent/created']({ agent })
@@ -2885,6 +2936,37 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     unloaded.ok === true && unloaded.effective === 'next-step' && denyOf(id).includes('web_search'),
     JSON.stringify({ unloaded, deny: denyOf(id) }),
   )
+  await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { preset: 'ptc', tools: { web_search: 'resident' } },
+  })
+  const configuredId = 'PTC_CFG'
+  const configured = createAgent(configuredId, 'ptc')
+  configured.session.requestContext = () => ({ systemPromptUpdate: 'in-history' })
+  configured.session.requestHeader = () => ({ tools: [{ name: 'run_code' }] })
+  scopeEvents['agent/created']({ agent: configured })
+  emit('session/event', configuredId, { type: 'request/context', data: { systemPromptUpdate: 'in-history' } })
+  const configuredView = await view(configuredId)
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+  check(
+    'a PTC preset default is frozen into a new PTC session only',
+    configuredView.managed === true && denyOf(id).includes('web_search')
+      && stateOf().sessions[configuredId]?.snapshot?.policy?.web_search === 'resident'
+      && !denyOf(configuredId).includes('web_search'),
+    JSON.stringify({
+      managed: configuredView.managed,
+      oldDeny: denyOf(id),
+      snapshot: stateOf().sessions[configuredId]?.snapshot,
+      newDeny: denyOf(configuredId),
+    }),
+  )
+  await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { preset: 'ptc', tools: { web_search: null } },
+  })
+  agents.delete(configuredId)
+  scopeEvents['agent/disposed']({ agent: { id: configuredId } })
+  delete stateOf().sessions[configuredId]
   context = {}
   emit('session/event', id, { type: 'request/context', data: context })
   check(

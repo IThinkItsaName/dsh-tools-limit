@@ -220,8 +220,8 @@ function writeStateWith (file, extra = {}) {
   check('fresh default dynamic mode is on', overview.dynamic?.default === true, JSON.stringify(overview.dynamic))
   check('fresh default outside-preset tools are on-demand', overview.defaults?.unlisted === 'on-demand' && Object.keys(overview.presets ?? {}).length === 0, JSON.stringify({ defaults: overview.defaults, presets: overview.presets }))
   const ids = (overview.availablePresets ?? []).map(preset => preset.id)
-  check('fresh available presets exclude special ones', JSON.stringify(ids) === JSON.stringify(['standard', 'cordis']), JSON.stringify(ids))
-  check('fresh overview marks excluded presets', JSON.stringify(overview.excludedPresets) === JSON.stringify(['chat', 'minimal', 'ptc']), JSON.stringify(overview.excludedPresets))
+  check('fresh available presets include PTC but not chat/minimal', JSON.stringify(ids) === JSON.stringify(['standard', 'cordis', 'ptc']), JSON.stringify(ids))
+  check('fresh overview marks chat/minimal as excluded', JSON.stringify(overview.excludedPresets) === JSON.stringify(['chat', 'minimal']), JSON.stringify(overview.excludedPresets))
   check('fresh overview exposes native tools per preset', JSON.stringify(overview.presetTools?.standard) === JSON.stringify(['pwsh', 'read']) && JSON.stringify(overview.presetTools?.cordis) === JSON.stringify(['pwsh', 'read']), JSON.stringify(overview.presetTools))
 
   world.createAgent('S1', 'standard')
@@ -353,7 +353,7 @@ function writeStateWith (file, extra = {}) {
 
   const state = world.stateOf()
   check('v4 migration adopts current defaults', state.version === 13 && state.dynamic?.default === true && state.defaults?.unlisted === 'on-demand', JSON.stringify({ version: state.version, dynamic: state.dynamic, defaults: state.defaults }))
-  check('v4 migration drops special preset config', !Object.hasOwn(state.presets, 'ptc') && !Object.hasOwn(state.presets, 'chat') && !Object.hasOwn(state.presets, 'minimal') && !Object.hasOwn(state.dynamic.presets, 'ptc'), JSON.stringify({ presets: Object.keys(state.presets), dynamic: state.dynamic.presets }))
+  check('v4 migration keeps PTC config and drops chat/minimal', Object.hasOwn(state.presets, 'ptc') && !Object.hasOwn(state.presets, 'chat') && !Object.hasOwn(state.presets, 'minimal') && state.dynamic.presets.ptc === false, JSON.stringify({ presets: Object.keys(state.presets), dynamic: state.dynamic.presets }))
   check('v4 migration keeps normal overrides', state.presets.standard?.web_fetch === 'off' && state.dynamic.presets.slow === false, JSON.stringify({ standard: state.presets.standard, dynamic: state.dynamic.presets }))
   check('v4 migration keeps existing session snapshots', state.sessions.old?.snapshot?.dynamic === true && state.sessions.old?.snapshot?.unlisted === 'resident', JSON.stringify(state.sessions.old?.snapshot))
 

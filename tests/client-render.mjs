@@ -166,7 +166,7 @@ const rawData = {
   lastRecount: { at: Date.now(), scope: 'all', sessions: 3, calls: 42, ms: 2040 },
   presets: { standard: { web_fetch: 'off' }, cordis: {} },
   availablePresets: [{ id: 'standard', name: 'Standard' }, { id: 'cordis', name: 'Cordis' }],
-  excludedPresets: ['chat', 'minimal', 'ptc'],
+  excludedPresets: ['chat', 'minimal'],
   mcpManagerAvailable: true,
   mcpPauseSupported: true,
   mcpServers: [
@@ -242,6 +242,17 @@ const noPresetsData = {
   presetVisible: {},
   availablePresets: [],
   dynamic: { default: false, presets: {} },
+}
+const ptcPresetData = {
+  ...rawData,
+  ptcExperimental: true,
+  presets: { ...rawData.presets, ptc: { web_search: 'resident' } },
+  availablePresets: [...rawData.availablePresets, { id: 'ptc', name: 'PTC', ptc: true }],
+  presetTools: { ...rawData.presetTools, ptc: ['pwsh', 'read'] },
+  presetVisible: {
+    ...rawData.presetVisible,
+    ptc: ['read', 'pwsh', 'tools_manager', 'web_fetch', 'web_search'],
+  },
 }
 const filteredData = {
   ...rawData,
@@ -472,52 +483,52 @@ const test = (...args) => { if (!renderCase(...args)) failures += 1 }
 /* ----------------------------------------------------- settings card */
 test('settings overview tab shows summary and navigation', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'overview', null, null, false, false],
-}, ['概览', '工具', '总调用', '上次重算', '规则', '全局默认、预设（含 PTC 动态工具）与预设覆盖在「策略」'], null, ['预设外工具默认', '新会话允许模型修改工具状态', '立即重算'])
+}, ['概览', '工具', '总调用', '上次重算', '规则', '全局默认（含 PTC 动态工具开关）、各预设工具矩阵与覆盖在「策略」'], null, ['预设外工具默认', '新会话允许模型修改工具状态', '立即重算'])
 
 test('settings tabs place data after MCP', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'overview', null, null, false, false],
 }, ['概览'], ['概览', '策略', '规则', 'MCP', '数据'])
 
-test('settings policy keeps PTC out of the page until its preset option is selected', SettingsCard, cardProps, {
+test('settings policy shows the PTC switch in global defaults', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
 }, [
-  '全局默认', '预设', '此预设的动态模式', '预设覆盖',
-  'ptc 衍生预设在预设下拉的「PTC 动态工具」里单独管理',
-], [
-  '全局默认', '以上默认只影响之后新建的会话', '此预设的动态模式', 'ptc 衍生预设在预设下拉的「PTC 动态工具」里单独管理', '预设覆盖',
-], ['启用 PTC 动态工具', '关闭：所有 PTC 衍生预设保持原样', '实验功能', 'PTC 动态工具（实验）'])
+  '全局默认', 'PTC 动态工具', '启用 PTC 动态工具',
+  '关闭：所有 PTC 衍生预设保持原样', '切换会立即重新应用到活动 PTC 会话',
+  '以上默认只影响之后新建的会话', '此预设的动态模式', '预设覆盖',
+], null, ['PTC 动态工具（实验）'])
 
-test('settings policy offers PTC as a preset menu option', SettingsCard, cardProps, {
+test('PTC preset renders a binding matrix like other presets', SettingsCard, cardProps, {
+  SettingsCard: [ptcPresetData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['ptc', {}, '', false, false, null, 'name', {}],
+  MenuSelect: [true],
+}, [
+  '预设', 'PTC', 'web_search', 'read', '保存预设', '重置该预设', '应用到所有活动会话',
+  '极简与 chat 是特殊预设', 'PTC 系预设与其他预设一样出现在矩阵中',
+], null, ['PTC 动态工具（实验）'])
+
+test('settings policy shows PTC enabled in global defaults', SettingsCard, cardProps, {
+  SettingsCard: [ptcOnData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
+}, [
+  'PTC 动态工具', '启用 PTC 动态工具',
+  '开启：对通过 PTC 根提供工具的预设（如 ptc、ops-ptc）',
+  '切换会立即重新应用到活动 PTC 会话',
+], null, ['关闭：所有 PTC 衍生预设保持原样'])
+
+test('settings policy with no manageable presets keeps only defaults and the empty notice', SettingsCard, cardProps, {
+  SettingsCard: [noPresetsData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['', {}, '', false, false, null, 'name', {}],
+}, [
+  '全局默认', '启用 PTC 动态工具', '切换会立即重新应用到活动 PTC 会话',
+  '没有可管理的预设', '极简与 chat 是特殊预设', '始终不参与管理',
+], null, ['此预设的动态模式', '保存预设'])
+
+test('preset menu does not contain the old PTC sentinel option', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
   MenuSelect: [true],
-}, ['预设', 'cordis', 'standard', 'PTC 动态工具'], ['cordis', 'standard', 'PTC 动态工具'], ['实验功能', 'PTC 动态工具（实验）'])
-
-test('settings policy shows PTC switch when the PTC preset option is selected', SettingsCard, cardProps, {
-  SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
-  PresetsTab: ['__ptc_dynamic_tools__', {}, '', false, false, null, 'name', {}],
-}, [
-  '全局默认', '以上默认只影响之后新建的会话', '预设', 'PTC 动态工具',
-  '启用 PTC 动态工具', '关闭：所有 PTC 衍生预设保持原样', '切换会立即重新应用到活动 PTC 会话',
-], [
-  '以上默认只影响之后新建的会话', '启用 PTC 动态工具', '关闭：所有 PTC 衍生预设保持原样', '切换会立即重新应用到活动 PTC 会话',
-], ['此预设的动态模式', '保存预设', '重置该预设', '实验功能', 'PTC 动态工具（实验）'])
-
-test('settings policy shows PTC enabled in the PTC preset view', SettingsCard, cardProps, {
-  SettingsCard: [ptcOnData, false, null, 'presets', null, null, false, false],
-  PresetsTab: ['__ptc_dynamic_tools__', {}, '', false, false, null, 'name', {}],
-}, [
-  'PTC 动态工具', '启用 PTC 动态工具', '开启：对通过 PTC 根提供工具的预设（如 ptc、ops-ptc）',
-  '切换会立即重新应用到活动 PTC 会话',
-], null, ['实验功能', '已开启', 'PTC 动态工具（实验）', '关闭：所有 PTC 衍生预设保持原样', '此预设的动态模式', '保存预设'])
-
-test('settings policy falls back to the PTC preset option when no preset is manageable', SettingsCard, cardProps, {
-  SettingsCard: [noPresetsData, false, null, 'presets', null, null, false, false],
-  PresetsTab: ['', {}, '', false, false, null, 'name', {}],
-}, ['全局默认', '预设', 'PTC 动态工具', '启用 PTC 动态工具', '没有可管理的预设', '极简与 chat 是特殊预设，始终不参与管理'], [
-  '全局默认', '以上默认只影响之后新建的会话', '启用 PTC 动态工具', '切换会立即重新应用到活动 PTC 会话', '没有可管理的预设',
-], ['实验功能', 'PTC 动态工具（实验）', '此预设的动态模式', '保存预设'])
+}, ['预设', 'cordis', 'standard'], null, ['PTC 动态工具（实验）'])
 
 test('settings policy: preset title dropdown', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
@@ -533,7 +544,7 @@ test('settings policy: preset menu opens with available presets', SettingsCard, 
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
   MenuSelect: [true],
-}, ['预设', '排序', 'cordis', 'standard', 'PTC 动态工具'])
+}, ['预设', '排序', 'cordis', 'standard'], null, ['PTC 动态工具（实验）'])
 
 test('settings policy: preset standard with overrides and draft', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
@@ -829,7 +840,7 @@ test('session dynamic off notice', ToolboxView, { t, sessionId: 'session-1' }, {
 
 test('session special preset read-only notice', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [specialData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
-}, ['特殊预设', '此预设不参与工具管理', '极简 / ptc / chat'])
+}, ['未纳入管理', '此预设不参与工具管理', 'PTC 系预设需要开启 PTC 动态工具', '模型路由支持 in-history 系统更新'])
 
 test('session loading state', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [null, true, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
@@ -1033,28 +1044,31 @@ test('session MCP card marks an applied removal', ToolboxView, { t, sessionId: '
 
 test('session special preset hides the MCP card', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [specialData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}, 'mcp'],
-}, ['特殊预设', '此预设不参与工具管理'], null, ['MCP 服务器', 'MCP'])
+}, ['未纳入管理', '此预设不参与工具管理'], null, ['MCP 服务器', 'MCP'])
 
 test('settings overview renders in English', SettingsCard, enCardProps, {
   SettingsCard: [rawData, false, null, 'overview', null, null, false, false],
 }, [
   'Toolbox', 'Overview', 'Policy', 'Rules', 'MCP', 'Data', 'Tools', 'Total calls', 'Last recount',
-  'Global defaults, presets (including PTC dynamic tools) and preset overrides are under Policy',
+  'Global defaults (including the PTC dynamic tools switch), preset tool matrices and overrides are under Policy',
 ])
 
-test('settings policy offers PTC in the preset menu in English', SettingsCard, enCardProps, {
-  SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
-  PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
+test('PTC preset renders a binding matrix in English', SettingsCard, enCardProps, {
+  SettingsCard: [ptcPresetData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['ptc', {}, '', false, false, null, 'name', {}],
   MenuSelect: [true],
-}, ['cordis', 'standard', 'PTC dynamic tools'], ['cordis', 'standard', 'PTC dynamic tools'], ['PTC dynamic tools (experimental)'])
+}, [
+  'PTC', 'web_search', 'read', 'Apply to all live sessions',
+  'Minimal and chat are special presets', 'PTC-derived presets appear in the matrix like other presets',
+], null, ['PTC dynamic tools (experimental)'])
 
-test('settings policy shows PTC switch when the PTC preset option is selected in English', SettingsCard, enCardProps, {
+test('settings policy shows the PTC switch in global defaults in English', SettingsCard, enCardProps, {
   SettingsCard: [ptcOnData, false, null, 'presets', null, null, false, false],
-  PresetsTab: ['__ptc_dynamic_tools__', {}, '', false, false, null, 'name', {}],
+  PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
 }, [
   'Global defaults', 'PTC dynamic tools', 'Enable PTC dynamic tools', 'On: presets with a PTC root',
   'Toggling this reapplies to live PTC sessions immediately',
-], null, ['Experimental features', 'PTC dynamic tools (experimental)', 'Dynamic mode for this preset', 'Preset overrides'])
+], null, ['PTC dynamic tools (experimental)'])
 
 test('session view renders controls and states in English', ToolboxView, { t: enT, sessionId: 'session-1' }, {
   ToolboxView: [sessionData, false, null, '', 'all', false, true, {}, false, null, null, false, 'name', {}],

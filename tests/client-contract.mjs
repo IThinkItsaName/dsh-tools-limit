@@ -127,7 +127,7 @@ test('MCP draft comparison reports the expected save patch', () => {
   }).error === 'autoStop', 'invalid autoStop was accepted')
 })
 
-test('request gate advances sequence and aborts superseded reads', () => {
+test('a read refresh does not invalidate an in-flight write', () => {
   const gate = testing.createApiGate()
   const first = gate.beginRead()
   assert(gate.isCurrent(first.id), 'first read is not current')
@@ -139,9 +139,17 @@ test('request gate advances sequence and aborts superseded reads', () => {
   const write = gate.beginWrite()
   assert(second.signal.aborted === true, 'write did not abort the pending read')
   assert(!gate.isCurrent(second.id), 'read survived a newer write')
-  assert(gate.isCurrent(write.id), 'write is not current')
+  assert(gate.isWriteCurrent(write.id), 'write is not current')
+  const refresh = gate.beginRead()
+  assert(gate.isWriteCurrent(write.id), 'refresh invalidated the in-flight write')
+  assert(gate.isCurrent(refresh.id), 'refresh read is not current')
+  const nextWrite = gate.beginWrite()
+  assert(gate.isWriteCurrent(write.id), 'a newer write dropped the first write')
+  assert(gate.isWriteCurrent(nextWrite.id), 'newer write is not current')
+  assert(!gate.isCurrent(refresh.id), 'write did not invalidate the refresh read')
   gate.dispose()
-  assert(!gate.isCurrent(write.id), 'dispose did not invalidate the last write')
+  assert(!gate.isWriteCurrent(write.id), 'dispose did not invalidate the first write')
+  assert(!gate.isWriteCurrent(nextWrite.id), 'dispose did not invalidate the last write')
 })
 
 test('every client POST is guarded by a write gate', () => {
@@ -189,13 +197,67 @@ test('settings draft cache clears the discarded tab only', () => {
   assert(cache.rules === null && cache.data === null, 'rules/data drafts were not discarded')
 })
 
-test('module-level beforeunload warns for cached drafts after slot unmount', () => {
+test('preset reset clears historical overrides outside the current catalog', () => {
+  const overrides = JSON.parse('{"read":"off","removed_tool":"on-demand","__proto__":"off"}')
+  const tools = testing.resetPresetTools(
+    [{ name: 'read' }, { name: 'pwsh' }],
+    overrides,
+  )
+  assert(tools.read === null && tools.pwsh === null, 'current catalog tools were not reset')
+  assert(tools.removed_tool === null, 'historical override for an uninstalled tool was not reset')
+  assert(!Object.hasOwn(tools, '__proto__'), 'unsafe historical key was not skipped')
+  assert(Object.getPrototypeOf(tools) === Object.prototype, 'reset payload changed its prototype')
+  assert(
+    JSON.stringify(testing.resetPresetTools([], { removed_tool: 'resident' })) === '{"removed_tool":null}',
+    'empty catalog did not produce the historical reset payload',
+  )
+})
+
+test('MCP drafts are pruned only for servers that no longer have a card', () => {
+  const cache = testing.settingsDraftCache
+  cache.mcp.clear()
+  cache.mcp.set('keep', { managed: true })
+  cache.mcp.set('gone', { managed: true })
+  cache.mcp.set('stale', { managed: true })
+  const changed = testing.pruneMcpDrafts([
+    { name: 'keep' },
+    { name: 'stale', stale: true },
+  ], true)
+  assert(changed === true, 'unreachable MCP drafts were not pruned')
+  assert(cache.mcp.has('keep'), 'active MCP draft was removed')
+  assert(!cache.mcp.has('gone'), 'removed server draft survived')
+  assert(!cache.mcp.has('stale'), 'stale server draft survived')
+  const before = cache.mcp.size
+  assert(testing.pruneMcpDrafts([{ name: 'keep' }], false) === false, 'unavailable manager pruned drafts')
+  assert(cache.mcp.size === before, 'unavailable manager changed the draft cache')
+  cache.mcp.clear()
+})
+
+test('plugin lifecycle owns the beforeunload listener', () => {
   const cache = testing.settingsDraftCache
   cache.presets = null
   cache.rules = null
   cache.data = null
   cache.mcp.clear()
-  const listener = (windowListeners.get('beforeunload') ?? [])[0]
+  const cleanups = []
+  const ctx = {
+    effect (fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') cleanups.push(dispose)
+      return dispose
+    },
+    locale: {
+      register () { return () => {} },
+      bind () { return key => key },
+    },
+    slots: {
+      inject () { return undefined },
+      register () { return undefined },
+    },
+  }
+  exported.apply(ctx)
+  const listeners = windowListeners.get('beforeunload') ?? []
+  const listener = listeners[listeners.length - 1]
   assert(typeof listener === 'function', 'beforeunload listener was not registered')
   let prevented = 0
   const idle = { preventDefault () { prevented += 1 }, returnValue: undefined }
@@ -206,6 +268,8 @@ test('module-level beforeunload warns for cached drafts after slot unmount', () 
   listener(dirty)
   assert(prevented === 1 && dirty.returnValue === '', 'cached draft was not protected')
   cache.rules = null
+  for (const dispose of cleanups) dispose()
+  assert((windowListeners.get('beforeunload') ?? []).length === 0, 'beforeunload listener survived disposal')
 })
 
 console.log('')

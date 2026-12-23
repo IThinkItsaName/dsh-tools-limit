@@ -658,8 +658,24 @@ test('settings policy: model-state default for new sessions', SettingsCard, card
 
 test('settings data tab', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'data', null, null, false, false],
-  DataTab: [true, true, false],
+  DataTab: [true, true, null],
 }, ['调用统计', '从会话日志重算', '从日志重算压缩次数与对话轮数', '启动时自动重算', '立即重算'])
+
+test('settings data tab shows the pending recount operation', SettingsCard, cardProps, {
+  SettingsCard: [rawData, false, null, 'data', null, null, false, false],
+  DataTab: [true, true, 'recount'],
+}, ['重算中…'], null, ['立即重算'])
+
+test('settings disabled state explains that settings cannot be changed', SettingsCard, cardProps, {
+  SettingsCard: [enabledData, false, null, 'overview', null, null, false, false],
+}, ['Toolbox 已停用；重新启用后才能修改设置。'])
+
+test('settings rules card reports when evaluation is off', SettingsCard, cardProps, {
+  SettingsCard: [{
+    ...rawData,
+    rules: { ...rawData.rules, mode: 'off' },
+  }, false, null, 'overview', null, null, false, false],
+}, ['不自动评估'], null, ['每 3 次压缩评估'])
 
 test('settings enable modal', SettingsCard, cardProps, {
   SettingsCard: [enabledData, false, null, 'overview', null, 'enable', false, false],
@@ -1046,6 +1062,21 @@ test('session view renders controls and states in English', ToolboxView, { t: en
   'Toolbox', 'Switch Toolbox view', 'Tools', 'Resident', 'On demand', 'Disabled',
   'Only used', '2 fixed (guidance / protected / unmanageable)',
 ], null, ['工具管理', '常驻', '按需', '禁用'])
+
+test('session call window follows the configured rule window', ToolboxView, { t, sessionId: 'session-1' }, {
+  ToolboxView: [{
+    ...sessionData,
+    rules: { ...sessionData.rules, windowDays: 14 },
+  }, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
+}, ['本会话 14 天 5 次'])
+
+test('session search shows a no-match message', ToolboxView, { t, sessionId: 'session-1' }, {
+  ToolboxView: [sessionData, false, null, 'no-such-tool', 'all', false, false, {}, false, null, null, false, 'name', {}],
+}, ['没有匹配的工具。'], null, ['没有可显示的工具。'])
+
+test('session disabled state tells the user to re-enable before editing', ToolboxView, { t, sessionId: 'session-1' }, {
+  ToolboxView: [{ ...sessionData, enabled: false }, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
+}, ['工具管理已停用；重新启用后才能调整本会话的工具面。'])
 
 test('header-resident managed MCP residue renders in English', ToolboxView, { t: enT, sessionId: 'session-1' }, {
   ToolboxView: [residualSessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],

@@ -2269,6 +2269,24 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     JSON.stringify(unavailable),
   )
 
+  const originalInventory = manager.inventory
+  manager.inventory = () => { throw new Error('inventory read failed') }
+  let failedInventory
+  try {
+    failedInventory = await invoke('/plugins/dsh-tools-limit/mcp-cleanup', { method: 'POST', body: {} })
+  } finally {
+    manager.inventory = originalInventory
+  }
+  const afterFailedInventory = stateOf()
+  check(
+    'MCP cleanup refuses to run when inventory cannot be read',
+    failedInventory.status === 503 &&
+      String(failedInventory.body?.error ?? '').includes('inventory is unavailable') &&
+      afterFailedInventory.mcp?.servers?.gone !== undefined &&
+      afterFailedInventory.sessions.MCP_GONE?.mcp?.gone !== undefined,
+    JSON.stringify(failedInventory),
+  )
+
   const cleaned = await invoke('/plugins/dsh-tools-limit/mcp-cleanup', { method: 'POST', body: {} })
   const after = stateOf()
   check(

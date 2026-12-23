@@ -28,8 +28,8 @@
     }
   },
   "engines": {
-    "dsh": ">=0.3.0-rc.4 <0.4.0",
-    "node": ">=22"
+    "dsh": ">=0.3.0-rc.5 <0.4.0",
+    "node": "^24.22.3 || >=26.13.1"
   },
   "files": [
     "lib",
@@ -38,6 +38,7 @@
     "icon.svg",
     "cordis.patch.yml",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
@@ -46,9 +47,9 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.5 || ^4.1.0",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.4 <0.4.0",
-    "@deepseek-ai/dsh-scope": ">=0.3.0-rc.4 <0.4.0",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.4 <0.4.0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.5 <0.4.0",
+    "@deepseek-ai/dsh-scope": ">=0.3.0-rc.5 <0.4.0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.5 <0.4.0",
     "@deepseek-ai/schemastery": "^3.18.5"
   }
 }

@@ -1821,6 +1821,104 @@ function writeStateWith (file, extra = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// P. Managed MCP tools still present in the latest request header stay visible
+//    as read-only residue. Their pending removal must not disappear with the
+//    adjustable tool list; once the header drops them they clear normally.
+// ---------------------------------------------------------------------------
+{
+  const alphaNames = ['mcp__alpha__one', 'mcp__alpha__two']
+  const stateFile = scratch('ts-mcp-residual.json')
+  writeStateWith(stateFile, {
+    enabled: false,
+    dynamic: { default: true, presets: {} },
+    defaults: { unlisted: 'resident', allowModelState: false },
+    presets: {},
+    sessions: {},
+    mcp: {
+      servers: {
+        alpha: {
+          managed: true,
+          selected: null,
+          autoLoad: false,
+          autoStopMinutes: 0,
+          tools: {},
+          knownTools: [...alphaNames],
+        },
+      },
+    },
+  })
+  const world = makeWorld(stateFile, [], {
+    defs: alphaNames.map(name => ({ name, description: `alpha ${name}` })),
+  })
+  mod.apply(world.ctx, { stateFile })
+  try {
+    const agent = world.createAgent('MCP_RESIDUAL', 'standard')
+    agent.session.requestHeader = () => ({ tools: alphaNames.map(name => ({ name })) })
+    world.created('MCP_RESIDUAL')
+    await world.invoke('/plugins/dsh-tools-limit/settings', {
+      method: 'POST',
+      body: { enabled: true },
+    })
+    const view = await world.view('MCP_RESIDUAL')
+    const residue = view.residualTools ?? []
+    check(
+      'managed MCP tools still in the request header appear as read-only residue and pending removals',
+      alphaNames.every(name =>
+        residue.some(entry => entry.name === name && entry.serverHidden === true
+          && entry.inContext === true && entry.pendingHide === true)
+        && view.pendingRemovals.includes(name)
+        && !view.tools.some(entry => entry.name === name)
+        && !world.denyOf('MCP_RESIDUAL').includes(name)),
+      JSON.stringify({
+        residual: residue.map(entry => ({ name: entry.name, pendingHide: entry.pendingHide })),
+        pending: view.pendingRemovals,
+        tools: view.tools.map(entry => entry.name),
+        deny: world.denyOf('MCP_RESIDUAL'),
+      }),
+    )
+
+    const immediate = await world.invoke('/plugins/dsh-tools-limit/apply', {
+      method: 'POST',
+      body: { session: 'MCP_RESIDUAL', immediate: true },
+    })
+    const immediateView = immediate.body
+    check(
+      'immediate apply removes header-resident managed MCP residue and reports next-send removal',
+      alphaNames.every(name =>
+        immediateView.pendingNextRemovals.includes(name)
+        && immediateView.residualTools.some(entry => entry.name === name
+          && entry.pendingHide !== true && entry.pendingNextRemove === true)
+        && world.denyOf('MCP_RESIDUAL').includes(name)),
+      JSON.stringify({
+        residual: immediateView.residualTools,
+        pendingNext: immediateView.pendingNextRemovals,
+        deny: world.denyOf('MCP_RESIDUAL'),
+      }),
+    )
+
+    agent.session.requestHeader = () => ({ tools: [] })
+    await world.invoke('/plugins/dsh-tools-limit/settings', {
+      method: 'POST',
+      body: { enabled: true },
+    })
+    const cleared = await world.view('MCP_RESIDUAL')
+    check(
+      'header-resident managed MCP residue clears once the request header drops it',
+      (cleared.residualTools ?? []).length === 0 &&
+        cleared.pendingRemovals.length === 0 &&
+        alphaNames.every(name => world.denyOf('MCP_RESIDUAL').includes(name)),
+      JSON.stringify({
+        residual: cleared.residualTools,
+        pending: cleared.pendingRemovals,
+        deny: world.denyOf('MCP_RESIDUAL'),
+      }),
+    )
+  } finally {
+    await world.dispose()
+  }
+}
+
 const failed = results.filter(item => !item.pass)
 for (const item of results) console.log(`${item.pass ? 'PASS' : 'FAIL'}  ${item.label}${item.pass ? '' : `  -> ${item.detail}`}`)
 console.log(`\n${results.length - failed.length}/${results.length} passed`)

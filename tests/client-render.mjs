@@ -234,6 +234,7 @@ const rawData = {
 }
 const enabledData = { ...rawData, enabled: false }
 const onDemandData = { ...rawData, defaults: { unlisted: 'on-demand', allowModelState: false }, presets: {} }
+const ptcOnData = { ...rawData, ptcExperimental: true }
 const noPresetsData = {
   ...rawData,
   presets: {},
@@ -471,26 +472,57 @@ const test = (...args) => { if (!renderCase(...args)) failures += 1 }
 /* ----------------------------------------------------- settings card */
 test('settings overview tab shows summary and navigation', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'overview', null, null, false, false],
-}, ['概览', '工具', '总调用', '上次重算', '规则', '全局默认与预设覆盖在「策略」'], null, ['预设外工具默认', '新会话允许模型修改工具状态', '立即重算'])
+}, ['概览', '工具', '总调用', '上次重算', '规则', '全局默认、预设（含 PTC 动态工具）与预设覆盖在「策略」'], null, ['预设外工具默认', '新会话允许模型修改工具状态', '立即重算'])
 
 test('settings tabs place data after MCP', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'overview', null, null, false, false],
 }, ['概览'], ['概览', '策略', '规则', 'MCP', '数据'])
 
-test('settings policy holds global defaults for new sessions', SettingsCard, cardProps, {
+test('settings policy keeps PTC out of the page until its preset option is selected', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
-}, ['全局默认', '预设外工具默认', '动态模式默认', '新会话允许模型修改工具状态', '这些设置只影响之后新建的会话'])
+}, [
+  '全局默认', '预设', '此预设的动态模式', '预设覆盖',
+  'ptc 衍生预设在预设下拉的「PTC 动态工具」里单独管理',
+], [
+  '全局默认', '以上默认只影响之后新建的会话', '此预设的动态模式', 'ptc 衍生预设在预设下拉的「PTC 动态工具」里单独管理', '预设覆盖',
+], ['启用 PTC 动态工具', '关闭：所有 PTC 衍生预设保持原样', '实验功能', 'PTC 动态工具（实验）'])
 
-test('settings policy keeps global defaults when no preset is manageable', SettingsCard, cardProps, {
+test('settings policy offers PTC as a preset menu option', SettingsCard, cardProps, {
+  SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
+  MenuSelect: [true],
+}, ['预设', 'cordis', 'standard', 'PTC 动态工具'], ['cordis', 'standard', 'PTC 动态工具'], ['实验功能', 'PTC 动态工具（实验）'])
+
+test('settings policy shows PTC switch when the PTC preset option is selected', SettingsCard, cardProps, {
+  SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['__ptc_dynamic_tools__', {}, '', false, false, null, 'name', {}],
+}, [
+  '全局默认', '以上默认只影响之后新建的会话', '预设', 'PTC 动态工具',
+  '启用 PTC 动态工具', '关闭：所有 PTC 衍生预设保持原样', '切换会立即重新应用到活动 PTC 会话',
+], [
+  '以上默认只影响之后新建的会话', '启用 PTC 动态工具', '关闭：所有 PTC 衍生预设保持原样', '切换会立即重新应用到活动 PTC 会话',
+], ['此预设的动态模式', '保存预设', '重置该预设', '实验功能', 'PTC 动态工具（实验）'])
+
+test('settings policy shows PTC enabled in the PTC preset view', SettingsCard, cardProps, {
+  SettingsCard: [ptcOnData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['__ptc_dynamic_tools__', {}, '', false, false, null, 'name', {}],
+}, [
+  'PTC 动态工具', '启用 PTC 动态工具', '开启：对通过 PTC 根提供工具的预设（如 ptc、ops-ptc）',
+  '切换会立即重新应用到活动 PTC 会话',
+], null, ['实验功能', '已开启', 'PTC 动态工具（实验）', '关闭：所有 PTC 衍生预设保持原样', '此预设的动态模式', '保存预设'])
+
+test('settings policy falls back to the PTC preset option when no preset is manageable', SettingsCard, cardProps, {
   SettingsCard: [noPresetsData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['', {}, '', false, false, null, 'name', {}],
-}, ['全局默认', '预设外工具默认', '没有可管理的预设', '极简、ptc、chat 是特殊预设'])
+}, ['全局默认', '预设', 'PTC 动态工具', '启用 PTC 动态工具', '没有可管理的预设', '极简与 chat 是特殊预设，始终不参与管理'], [
+  '全局默认', '以上默认只影响之后新建的会话', '启用 PTC 动态工具', '切换会立即重新应用到活动 PTC 会话', '没有可管理的预设',
+], ['实验功能', 'PTC 动态工具（实验）', '此预设的动态模式', '保存预设'])
 
 test('settings policy: preset title dropdown', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
-}, ['预设', '此预设的动态模式', '跟随全局', 'cordis', '预设覆盖', '极简、ptc、chat 是特殊预设'])
+}, ['预设', '此预设的动态模式', '跟随全局', 'cordis', '预设覆盖', '极简与 chat 是特殊预设，始终不参与管理'])
 
 test('settings policy: preset without overrides says no overrides', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
@@ -501,7 +533,7 @@ test('settings policy: preset menu opens with available presets', SettingsCard, 
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
   MenuSelect: [true],
-}, ['预设', '排序', 'cordis', 'standard'])
+}, ['预设', '排序', 'cordis', 'standard', 'PTC 动态工具'])
 
 test('settings policy: preset standard with overrides and draft', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
@@ -741,6 +773,36 @@ test('session pending immediate confirmation', ToolboxView, { t, sessionId: 'ses
   ToolboxView: [sessionData, false, null, '', 'all', false, false, {}, false, { kind: 'pending' }, null, false, 'name', {}],
 }, ['立即应用这 1 项移除？', 'web_search'])
 
+const residualSessionData = {
+  ...sessionData,
+  pendingRemovals: ['mcp__demo__ping'],
+  suggestions: null,
+  tools: [],
+  residualTools: [
+    {
+      name: 'mcp__demo__ping',
+      description: 'Ping the demo server.',
+      mcpServer: 'demo',
+      serverHidden: true,
+      inContext: true,
+      state: 'resident',
+      loaded: false,
+      native: false,
+      guidance: false,
+      protected: false,
+      unmanageable: false,
+      pendingHide: true,
+      pendingLoad: false,
+      pendingNextRemove: false,
+    },
+  ],
+  stats: { tools: {} },
+  trend: {},
+}
+test('header-resident managed MCP tools render as a read-only residue group', ToolboxView, { t, sessionId: 'session-1' }, {
+  ToolboxView: [residualSessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
+}, ['MCP 受管残留（1）', '仍在模型请求头中', 'mcp__demo__ping', 'MCP：demo', '压缩后移除', '只读'], null, ['●常驻', '撤销'])
+
 test('session reset confirmation', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [sessionData, false, null, '', 'all', false, false, {}, false, { kind: 'reset' }, null, true, 'name', {}],
 }, ['重置为预设', '立即应用移除（可能整段重读）'])
@@ -808,7 +870,7 @@ test('settings MCP tab shows localized server metadata and hints without a load 
   '回退默认状态', '显式覆盖仍然优先', '旧会话不会被追溯地自动加载', '自动停止默认关闭',
 ], [], [
   '工具加载 eager', '工具加载 on-demand', '消费者', '单次 load 的工具名上限', '保存上限',
-  'Ping the demo server.', 'Search remote.',
+  'Ping the demo server.', 'Search remote.', '已移除的 MCP 服务器',
 ])
 
 const manyMcpTools = ['one', 'two', 'three', 'four', 'five'].map(name => ({
@@ -875,6 +937,31 @@ test('settings MCP: server save errors are shown', SettingsCard, cardProps, {
   McpServerCard: [{ managed: true, autoLoad: true, autoStop: '10', selected: null, tools: {} }, false, false, { kind: 'error', message: 'conversion failed: mcp config locked' }],
 }, ['conversion failed: mcp config locked'])
 
+const staleMcpData = {
+  ...rawData,
+  mcpServers: [
+    ...rawData.mcpServers,
+    {
+      ...rawData.mcpServers[0],
+      name: 'ghost',
+      stale: true,
+      managed: false,
+      paused: false,
+      enabled: true,
+      status: null,
+      tools: [],
+      toolCount: 0,
+      consumerCount: 0,
+    },
+  ],
+}
+test('settings MCP: removed servers are separated and offer cleanup', SettingsCard, cardProps, {
+  SettingsCard: [staleMcpData, false, null, 'mcp', null, null, false, false],
+}, [
+  '已移除的 MCP 服务器', 'ghost', '清理已移除服务器', '历史调用统计保留',
+  '受管 1 / 共 2',
+], [], ['暂无服务器'])
+
 /* ----------------------------------------------------- MCP session */
 test('session default view focuses on tools and hides the MCP card', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [sessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
@@ -934,7 +1021,24 @@ test('session special preset hides the MCP card', ToolboxView, { t, sessionId: '
 
 test('settings overview renders in English', SettingsCard, enCardProps, {
   SettingsCard: [rawData, false, null, 'overview', null, null, false, false],
-}, ['Toolbox', 'Overview', 'Policy', 'Rules', 'MCP', 'Data', 'Tools', 'Total calls', 'Last recount'])
+}, [
+  'Toolbox', 'Overview', 'Policy', 'Rules', 'MCP', 'Data', 'Tools', 'Total calls', 'Last recount',
+  'Global defaults, presets (including PTC dynamic tools) and preset overrides are under Policy',
+])
+
+test('settings policy offers PTC in the preset menu in English', SettingsCard, enCardProps, {
+  SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
+  MenuSelect: [true],
+}, ['cordis', 'standard', 'PTC dynamic tools'], ['cordis', 'standard', 'PTC dynamic tools'], ['PTC dynamic tools (experimental)'])
+
+test('settings policy shows PTC switch when the PTC preset option is selected in English', SettingsCard, enCardProps, {
+  SettingsCard: [ptcOnData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['__ptc_dynamic_tools__', {}, '', false, false, null, 'name', {}],
+}, [
+  'Global defaults', 'PTC dynamic tools', 'Enable PTC dynamic tools', 'On: presets with a PTC root',
+  'Toggling this reapplies to live PTC sessions immediately',
+], null, ['Experimental features', 'PTC dynamic tools (experimental)', 'Dynamic mode for this preset', 'Preset overrides'])
 
 test('session view renders controls and states in English', ToolboxView, { t: enT, sessionId: 'session-1' }, {
   ToolboxView: [sessionData, false, null, '', 'all', false, true, {}, false, null, null, false, 'name', {}],
@@ -942,6 +1046,10 @@ test('session view renders controls and states in English', ToolboxView, { t: en
   'Toolbox', 'Switch Toolbox view', 'Tools', 'Resident', 'On demand', 'Disabled',
   'Only used', '2 fixed (guidance / protected / unmanageable)',
 ], null, ['工具管理', '常驻', '按需', '禁用'])
+
+test('header-resident managed MCP residue renders in English', ToolboxView, { t: enT, sessionId: 'session-1' }, {
+  ToolboxView: [residualSessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
+}, ['Managed MCP residue (1)', 'Still in the model request header', 'MCP: demo', 'read-only', 'removed after compaction'], null, ['●Resident', 'Undo'])
 
 console.log('\n' + (failures === 0 ? 'ALL RENDER CASES PASSED' : failures + ' case(s) FAILED'))
 if (failures > 0) process.exitCode = 1

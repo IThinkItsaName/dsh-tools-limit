@@ -89,6 +89,7 @@ const presetNatives = {
   legacy: new Set(['read', 'pwsh']),
   'only-name': new Set(['pwsh']),
   ptc: new Set(['read', 'pwsh']),
+  'ops-ptc': new Set(['read', 'pwsh']),
 }
 const presetScopes = new Map()
 function presetScope (preset) {
@@ -249,6 +250,11 @@ const services = {
       key: presetScope(id),
       [Symbol.asyncDispose]: async () => {},
     }),
+    inspectCompositions (ctx) {
+      const parent = ctx?.__scopeKey?.__scopeParent
+      if (parent === undefined || (parent.__preset !== 'ptc' && parent.__preset !== 'ops-ptc')) return []
+      return [{ id: parent.__preset, modules: [{ moduleName: '@deepseek-ai/dsh-tool-registry-ptc' }], leakedServices: [] }]
+    },
     list: async () => [
       { id: 'standard', name: 'Standard', description: 'built-in preset' },
       { id: 'chat', name: 'Chat' },
@@ -264,6 +270,7 @@ const services = {
   tools: {
     register (def) { defs.set(def.name, def); return () => { defs.delete(def.name) } },
     getAll: () => [...defs.values()],
+    registered: name => defs.get(name),
     names (scope) {
       const native = scope?.__native ?? new Set()
       const known = new Set([...defs.keys(), ...native])
@@ -2192,6 +2199,110 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   scopeEvents['agent/disposed']?.({ agent: { id } })
 }
 
+// 28b. Removing an MCP server from the official manager leaves its Toolbox
+// state behind until the explicit cleanup route removes it.
+{
+  const goneNames = ['mcp__gone__one', 'mcp__gone__two']
+  for (const name of goneNames) defs.set(name, { name, description: `${name} stale tool` })
+  upsertMcpRow('gone', {
+    toolLoading: 'eager',
+    enabled: true,
+    configured: true,
+    status: { state: 'connected', toolCount: goneNames.length },
+  })
+  handlers['tools/change']?.()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const managedGone = await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: 'gone', managed: true, autoLoad: false },
+  })
+  const configuredGone = await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: 'gone', tools: Object.fromEntries(goneNames.map(name => [name, 'on-demand'])) },
+  })
+  createAgent('MCP_GONE', 'standard')
+  scopeEvents['agent/created']({ agent: agents.get('MCP_GONE') })
+  const appliedGone = await invoke('/plugins/dsh-tools-limit/mcp-apply', {
+    method: 'POST',
+    body: { session: 'MCP_GONE', server: 'gone', target: 'on' },
+  })
+  const before = stateOf()
+  check(
+    'a managed MCP server has config and session load state before removal',
+    managedGone.status === 200 && configuredGone.status === 200 && appliedGone.status === 200 &&
+      before.mcp?.servers?.gone?.managed === true &&
+      before.sessions.MCP_GONE?.mcp?.gone?.target === 'on' &&
+      goneNames.every(name => before.sessions.MCP_GONE.loaded.includes(name)),
+    JSON.stringify({
+      config: before.mcp?.servers?.gone,
+      session: before.sessions.MCP_GONE,
+      managedGone,
+      configuredGone,
+      appliedGone,
+    }),
+  )
+
+  const rowIndex = mcpRows.findIndex(row => row.name === 'gone')
+  if (rowIndex >= 0) mcpRows.splice(rowIndex, 1)
+  for (const name of goneNames) defs.delete(name)
+  const beforeCleanup = stateOf()
+  const beforeStats = JSON.stringify(beforeCleanup.stats)
+  const staleOverview = (await invoke('/plugins/dsh-tools-limit/overview')).body
+  const goneOverview = staleOverview.mcpServers?.find(server => server.name === 'gone')
+  check(
+    'an MCP server absent from the official inventory is marked stale',
+    goneOverview?.stale === true &&
+      staleOverview.mcpServers?.find(server => server.name === 'alpha')?.stale === false &&
+      stateOf().mcp?.servers?.gone !== undefined,
+    JSON.stringify({ gone: goneOverview, alpha: staleOverview.mcpServers?.find(server => server.name === 'alpha') }),
+  )
+
+  const manager = services.mcpManager
+  services.mcpManager = undefined
+  const unavailable = await invoke('/plugins/dsh-tools-limit/mcp-cleanup', { method: 'POST', body: {} })
+  services.mcpManager = manager
+  check(
+    'MCP cleanup refuses to run when the manager is unavailable',
+    unavailable.status === 400 &&
+      String(unavailable.body?.error ?? '').includes('MCP manager is unavailable') &&
+      stateOf().mcp?.servers?.gone !== undefined,
+    JSON.stringify(unavailable),
+  )
+
+  const cleaned = await invoke('/plugins/dsh-tools-limit/mcp-cleanup', { method: 'POST', body: {} })
+  const after = stateOf()
+  check(
+    'MCP cleanup removes stale server config and session state only',
+    cleaned.status === 200 &&
+      JSON.stringify(cleaned.body?.removed) === JSON.stringify(['gone']) &&
+      after.mcp?.servers?.gone === undefined &&
+      after.mcp?.servers?.alpha !== undefined &&
+      after.sessions.MCP_GONE?.mcp?.gone === undefined &&
+      Array.isArray(after.sessions.MCP_GONE?.loaded) &&
+      after.sessions.MCP_GONE.loaded.every(name => !goneNames.includes(name)) &&
+      Array.isArray(after.sessions.MCP_GONE?.knownTools) &&
+      after.sessions.MCP_GONE.knownTools.every(name => !goneNames.includes(name)),
+    JSON.stringify({
+      response: cleaned,
+      config: after.mcp?.servers,
+      session: after.sessions.MCP_GONE,
+    }),
+  )
+  check(
+    'MCP cleanup preserves call statistics',
+    JSON.stringify(after.stats) === beforeStats,
+    JSON.stringify({ before: beforeStats, after: JSON.stringify(after.stats) }),
+  )
+  const cleanedOverview = (await invoke('/plugins/dsh-tools-limit/overview')).body
+  check(
+    'cleaned MCP state no longer appears in the overview',
+    cleanedOverview.mcpServers?.every(server => server.name !== 'gone'),
+    JSON.stringify(cleanedOverview.mcpServers?.map(server => server.name)),
+  )
+  agents.delete('MCP_GONE')
+  scopeEvents['agent/disposed']({ agent: { id: 'MCP_GONE' } })
+}
+
 // 29. The plugin's own effect cleanup releases Toolbox-owned pauses
 {
   const realSetTimeout = globalThis.setTimeout
@@ -2635,6 +2746,108 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   agents.delete(id)
   scopeEvents['agent/disposed']({ agent: { id } })
   defs.delete('cua_run_code')
+}
+
+// PTC prototype: the root exposes only run_code; every managed tool is a
+// binding in the tools:sdk system section. The opt-in also requires a route
+// that can append that section as an in-history system update.
+{
+  const opsId = 'OPS1'
+  const opsAgent = createAgent(opsId, 'ops-ptc')
+  opsAgent.session.requestContext = () => ({ systemPromptUpdate: 'in-history' })
+  opsAgent.session.requestHeader = () => ({ tools: [{ name: 'run_code' }] })
+  scopeEvents['agent/created']({ agent: opsAgent })
+  emit('session/event', opsId, { type: 'request/context', data: { systemPromptUpdate: 'in-history' } })
+  check(
+    'ops-ptc stays unmanaged before the PTC prototype opt-in',
+    (await view(opsId)).managed === false
+      && !denyOf(opsId).includes('web_search') && !denyOf(opsId).includes('run_code'),
+    JSON.stringify({ managed: (await view(opsId)).managed, deny: denyOf(opsId) }),
+  )
+  await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { ptcExperimental: true, dynamicDefault: true, unlisted: 'on-demand' },
+  })
+  check(
+    'ops-ptc becomes managed once opted in on an in-history route',
+    (await view(opsId)).managed === true
+      && denyOf(opsId).includes('web_search') && !denyOf(opsId).includes('run_code'),
+    JSON.stringify({ managed: (await view(opsId)).managed, deny: denyOf(opsId) }),
+  )
+  defs.set('run_code', { name: 'run_code', description: 'PTC program entry' })
+  const id = 'PTC1'
+  const agent = createAgent(id, 'ptc')
+  scopeEvents['agent/created']({ agent })
+  check(
+    'PTC preset keeps bindings untouched until the route reports in-history',
+    !denyOf(id).includes('web_search') && !denyOf(id).includes('web_fetch')
+      && !denyOf(id).includes('run_code') && (await view(id)).managed === false,
+    JSON.stringify({ deny: denyOf(id), view: await view(id) }),
+  )
+  let context = { systemPromptUpdate: 'in-history' }
+  agent.session.requestContext = () => context
+  agent.session.requestHeader = () => ({ tools: [{ name: 'run_code' }] })
+  emit('session/event', id, { type: 'request/context', data: context })
+  let v = await view(id)
+  const names = new Set(v.tools.map(entry => entry.name))
+  check(
+    'in-history PTC becomes managed and lists bindings without run_code',
+    v.managed === true && v.dynamic === true && names.has('web_search') && !names.has('run_code'),
+    JSON.stringify({ managed: v.managed, dynamic: v.dynamic, names: [...names] }),
+  )
+  check(
+    'PTC hides outside on-demand bindings but keeps native ones resident',
+    denyOf(id).includes('web_search') && denyOf(id).includes('web_fetch')
+      && !denyOf(id).includes('read') && !denyOf(id).includes('run_code'),
+    JSON.stringify(denyOf(id)),
+  )
+  check(
+    'PTC initial restrict never names the root run_code',
+    restrictLog.filter(row => row.id === id).every(row => !row.deny.includes('run_code')),
+    JSON.stringify(restrictLog.filter(row => row.id === id)),
+  )
+  const tm = [...defs.values()].find(def => def.name === 'tools_manager')
+  const listed = await tm.execute({ action: 'list' }, { agent })
+  check(
+    'PTC tools_manager list omits run_code',
+    listed.ok === true && listed.tools.every(row => row.name !== 'run_code')
+      && listed.tools.some(row => row.name === 'web_search'),
+    JSON.stringify(listed),
+  )
+  const loaded = await tm.execute({ action: 'load', names: ['web_search'] }, { agent })
+  check(
+    'PTC load releases the binding for the next step',
+    loaded.ok === true && loaded.effective === 'next-step' && !denyOf(id).includes('web_search'),
+    JSON.stringify({ loaded, deny: denyOf(id) }),
+  )
+  const unloaded = await tm.execute({ action: 'unload', names: ['web_search'] }, { agent })
+  check(
+    'PTC unload restores the binding mask for the next step',
+    unloaded.ok === true && unloaded.effective === 'next-step' && denyOf(id).includes('web_search'),
+    JSON.stringify({ unloaded, deny: denyOf(id) }),
+  )
+  context = {}
+  emit('session/event', id, { type: 'request/context', data: context })
+  check(
+    'a PTC route leaving in-history releases the binding mask',
+    !denyOf(id).includes('web_search') && !denyOf(id).includes('web_fetch')
+      && !denyOf(id).includes('run_code'),
+    JSON.stringify(denyOf(id)),
+  )
+  context = { systemPromptUpdate: 'in-history' }
+  emit('session/event', id, { type: 'request/context', data: context })
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { ptcExperimental: false } })
+  check(
+    'disabling the PTC prototype releases the binding mask',
+    !denyOf(id).includes('web_search') && !denyOf(id).includes('web_fetch')
+      && !denyOf(id).includes('run_code') && (await view(id)).managed === false,
+    JSON.stringify(denyOf(id)),
+  )
+  agents.delete(id)
+  scopeEvents['agent/disposed']({ agent: { id } })
+  agents.delete(opsId)
+  scopeEvents['agent/disposed']({ agent: { id: opsId } })
+  defs.delete('run_code')
 }
 
 const failed = results.filter(item => !item.pass)

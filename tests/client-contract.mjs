@@ -67,6 +67,10 @@ test('source no longer requires the host primitives package', () => {
   assert(!(manifest.dsh?.client?.inject ?? []).includes('@deepseek-ai/dsh-client-ui-primitives'), 'client inject still lists ui-primitives')
 })
 
+test('settings control bar keeps its row layout over the card stack', () => {
+  assert(source.includes('.dts-card.dts-controlbar { flex-direction: row;'), 'control bar selector lost specificity to .dts-card')
+})
+
 test('host DOM access is limited to the composer-hide CSS rule', () => {
   assert(!source.includes('document.querySelector'), 'document.querySelector remains')
   assert(!source.includes('data-width-handle'), 'host width-handle selector remains')
@@ -125,6 +129,22 @@ test('MCP draft comparison reports the expected save patch', () => {
     selected: null,
     tools: {},
   }).error === 'autoStop', 'invalid autoStop was accepted')
+  assert(testing.mcpServerPatch(server, {
+    managed: false,
+    autoLoad: false,
+    autoStop: '10081',
+    selected: null,
+    tools: {},
+  }).error === 'autoStop', 'autoStop above the host limit was accepted')
+})
+
+test('every full-round shape opts out of the host superellipse', () => {
+  const lines = source.split(/\r?\n/)
+  const rounded = lines.filter(line => /border-radius:\s*(?:999px|50%)\b/.test(line))
+  assert(rounded.length > 0, 'expected full-round plugin shapes')
+  for (const line of rounded) {
+    assert(/corner-shape:\s*round\b/.test(line), 'full-round shape missing corner-shape: round: ' + line.trim())
+  }
 })
 
 test('a read refresh does not invalidate an in-flight write', () => {
@@ -185,16 +205,15 @@ test('settings draft cache clears the discarded tab only', () => {
   cache.tab = 'presets'
   cache.presets = { scope: 'standard', draft: { read: 'off' } }
   cache.rules = { mode: 'suggest' }
-  cache.data = { rebuild: true }
   cache.mcp.set('demo', { managed: true })
   testing.clearSettingsDraft('presets')
   assert(cache.presets === null, 'preset draft was not discarded')
-  assert(cache.rules !== null && cache.data !== null && cache.mcp.size === 1, 'another tab draft was cleared')
+  assert(cache.rules !== null && cache.mcp.size === 1, 'another tab draft was cleared')
   testing.clearSettingsDraft('mcp')
   assert(cache.mcp.size === 0, 'MCP drafts were not discarded')
   testing.clearSettingsDraft('rules')
-  testing.clearSettingsDraft('data')
-  assert(cache.rules === null && cache.data === null, 'rules/data drafts were not discarded')
+  assert(cache.rules === null, 'rules drafts were not discarded')
+  assert(cache.data === undefined, 'the data tab still keeps a draft cache')
 })
 
 test('preset reset clears historical overrides outside the current catalog', () => {
@@ -237,7 +256,6 @@ test('plugin lifecycle owns the beforeunload listener', () => {
   const cache = testing.settingsDraftCache
   cache.presets = null
   cache.rules = null
-  cache.data = null
   cache.mcp.clear()
   const cleanups = []
   const ctx = {

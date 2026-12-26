@@ -843,6 +843,46 @@ function writeStateWith (file, extra = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// I3. The PTC root `run_code` only orchestrates bindings, so it is no longer a
+//     counted tool. Legacy stats rows must drop it when the state loads.
+{
+  const stateFile = scratch('ts-defaults-run-code-stats.json')
+  writeFileSync(stateFile, JSON.stringify({
+    version: 13,
+    enabled: true,
+    dynamic: { default: true, presets: {} },
+    defaults: { unlisted: 'on-demand', allowModelState: false },
+    presets: {},
+    sessions: {},
+    mcp: { servers: {} },
+    stats: { sessions: {
+      S1: {
+        tools: { run_code: { calls: 4, lastAt: 1 }, read: { calls: 2, lastAt: 2 } },
+        days: { '2026-12-04': { run_code: 4, read: 2 }, '2026-12-05': { run_code: 1 } },
+      },
+      S2: { tools: { run_code: { calls: 1, lastAt: 1 } }, days: { '2026-12-04': { run_code: 1 } } },
+    } },
+    rules: { mode: 'suggest', n: 3, turnN: 0, minCalls: 5, windowDays: 7, idleDays: 30 },
+    recount: { onStart: false },
+  }))
+  const world = makeWorld(stateFile)
+  mod.apply(world.ctx, { stateFile })
+  await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+  const state = world.stateOf()
+  const s1 = state.stats?.sessions?.S1
+  const s2 = state.stats?.sessions?.S2
+  check(
+    'legacy run_code stats are dropped on load',
+    s1?.tools?.read?.calls === 2 &&
+      s1?.tools?.run_code === undefined &&
+      JSON.stringify(s1?.days) === JSON.stringify({ '2026-12-04': { read: 2 } }) &&
+      s2?.tools?.run_code === undefined &&
+      JSON.stringify(s2?.days) === '{}',
+    JSON.stringify({ s1, s2 }),
+  )
+}
+
+// ---------------------------------------------------------------------------
 // J. A tool that has never been declared in the current request series can be
 //    hidden again immediately (no pending removal); tools already declared to
 //    the model wait for compaction. A successful compaction resets the series
@@ -1914,6 +1954,50 @@ function writeStateWith (file, extra = {}) {
         pending: cleared.pendingRemovals,
         deny: world.denyOf('MCP_RESIDUAL'),
       }),
+    )
+  } finally {
+    await world.dispose()
+  }
+}
+
+// X. live_compact_context is resident by default but explicit overrides still win.
+{
+  const stateFile = scratch('ts-defaults-live-compact.json')
+  rmSync(stateFile, { force: true })
+  const world = makeWorld(stateFile, [], {
+    defs: [{ name: 'live_compact_context', description: 'compact the context' }],
+  })
+  mod.apply(world.ctx, { stateFile })
+  try {
+    world.createAgent('LCC', 'standard')
+    world.created('LCC')
+    const view = await world.view('LCC')
+    const tool = world.toolOf(view, 'live_compact_context')
+    check(
+      'live_compact_context defaults resident despite the outside on-demand default',
+      view.managed === true && tool?.native === false && tool?.state === 'resident' &&
+        tool?.residentByDefault === true && !world.denyOf('LCC').includes('live_compact_context') &&
+        world.toolOf(view, 'web_fetch')?.state === 'on-demand',
+      JSON.stringify({ tool, deny: world.denyOf('LCC'), fetch: world.toolOf(view, 'web_fetch')?.state }),
+    )
+    const overview = (await world.invoke('/plugins/dsh-tools-limit/overview')).body
+    check(
+      'overview marks live_compact_context as resident by default',
+      overview.tools?.find(entry => entry.name === 'live_compact_context')?.residentByDefault === true,
+      JSON.stringify(overview.tools?.find(entry => entry.name === 'live_compact_context')),
+    )
+    await world.invoke('/plugins/dsh-tools-limit/settings', {
+      method: 'POST',
+      body: { preset: 'standard', tools: { live_compact_context: 'on-demand' } },
+    })
+    world.createAgent('LCC2', 'standard')
+    world.created('LCC2')
+    const overridden = await world.view('LCC2')
+    check(
+      'explicit on-demand override still wins over the built-in default',
+      world.toolOf(overridden, 'live_compact_context')?.state === 'on-demand' &&
+        world.denyOf('LCC2').includes('live_compact_context'),
+      JSON.stringify({ tool: world.toolOf(overridden, 'live_compact_context'), deny: world.denyOf('LCC2') }),
     )
   } finally {
     await world.dispose()

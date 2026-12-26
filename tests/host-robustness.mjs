@@ -298,6 +298,190 @@ await test('recount keeps the old row and reports failed logs', async () => {
   }
 })
 
+await test('recount skips fork-inherited events reported by sessionQuery', async () => {
+  const stateFile = scratch('recount-inherited.json')
+  writeStateFile(stateFile, {
+    sessions: { F1: { preset: 'standard', turnCount: 99, compactCount: 99, tools: {}, mcp: {} } },
+    stats: { sessions: { F1: { tools: { read: { calls: 9, lastAt: 1 } }, days: {} } } },
+  })
+  const events = [
+    { type: 'tool/call', time: 1700000000000, data: { name: 'read' } },
+    { type: 'turn/end', time: 1700000000100, data: { reason: { kind: 'completed' } } },
+    { type: 'session/end-seed', time: 1700000000100, data: { inherited: true } },
+    { type: 'tool/call', time: 1700000001000, data: { name: 'write' } },
+    { type: 'turn/end', time: 1700000001100, data: { reason: { kind: 'completed' } } },
+    { type: 'compaction/end', time: 1700000001200, data: {} },
+  ]
+  const world = makeWorld({
+    profile: { name: 'recount', home: scratch('recount-inherited-home') },
+    stateFile,
+    services: {
+      sessionQuery: {
+        async listSessions () { return [{ header: { id: 'F1' }, persisted: true }] },
+        async readSession () { return { inheritedEventCount: 2, events } },
+      },
+    },
+  })
+  try {
+    const response = await world.invoke('/plugins/dsh-tools-limit/recount', { method: 'POST', body: { scope: 'all' } })
+    assert(response.status === 200, 'inherited-event recount failed: ' + JSON.stringify(response.body))
+    assert(response.body.recount.calls === 1, 'inherited calls were counted: ' + JSON.stringify(response.body.recount))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    const row = saved.stats.sessions.F1
+    assert(row.tools.read === undefined && row.tools.write.calls === 1, 'only child-owned calls should count: ' + JSON.stringify(row))
+    assert(saved.sessions.F1.turnCount === 1 && saved.sessions.F1.compactCount === 1, 'inherited turns/compactions leaked: ' + JSON.stringify(saved.sessions.F1))
+  } finally {
+    await world.dispose()
+  }
+})
+
+await test('recount directory fallback skips fork rows before the final inherited marker', async () => {
+  const home = scratch('recount-inherited-dir-home')
+  const sessionDir = join(home, 'sessions', 'workspace-1', 'S2')
+  mkdirSync(sessionDir, { recursive: true })
+  const rows = [
+    { type: 'session', version: 4, id: 'S2', createdAt: 1700000000000, isSeeded: true, delegationDepth: 0, parentSession: 'S0' },
+    { type: 'tool/call', seq: 0, time: 1700000000000, data: { name: 'read' } },
+    { type: 'session/end-seed', seq: 1, time: 1700000000100, data: { inherited: true } },
+    { type: 'tool/call', seq: 2, time: 1700000001000, data: { name: 'search' } },
+    { type: 'turn/end', seq: 3, time: 1700000001100, data: { reason: { kind: 'completed' } } },
+    { type: 'compaction/end', seq: 4, time: 1700000001200, data: {} },
+    { type: 'session/end-seed', seq: 5, time: 1700000001300, data: { inherited: true } },
+    { type: 'tool/call', seq: 6, time: 1700000002000, data: { name: 'write' } },
+    { type: 'turn/end', seq: 7, time: 1700000002100, data: { reason: { kind: 'completed' } } },
+    { type: 'compaction/end', seq: 8, time: 1700000002200, data: {} },
+  ]
+  const frames = Buffer.concat(rows.map(row => rawZstdFrame(Buffer.from(JSON.stringify(row) + '\n'))))
+  writeFileSync(join(sessionDir, 'session.v4.jsonl.zstd'), frames)
+  const stateFile = scratch('recount-inherited-dir.json')
+  writeStateFile(stateFile, {
+    sessions: { S2: { preset: 'standard', turnCount: 99, compactCount: 99, tools: {}, mcp: {} } },
+    stats: { sessions: { S2: { tools: { read: { calls: 9, lastAt: 1 } }, days: {} } } },
+  })
+  const world = makeWorld({
+    profile: { name: 'recount', home },
+    stateFile,
+  })
+  try {
+    const response = await world.invoke('/plugins/dsh-tools-limit/recount', { method: 'POST', body: { scope: 'all' } })
+    assert(response.status === 200, 'directory fallback inherited recount failed: ' + JSON.stringify(response.body))
+    assert(response.body.recount.calls === 1, 'inherited calls leaked: ' + JSON.stringify(response.body.recount))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    const row = saved.stats.sessions.S2
+    assert(row?.tools?.read === undefined && row?.tools?.search === undefined && row?.tools?.write?.calls === 1,
+      'only child-owned calls should count: ' + JSON.stringify(row))
+    assert(saved.sessions.S2.turnCount === 1 && saved.sessions.S2.compactCount === 1,
+      'inherited turns/compactions leaked: ' + JSON.stringify(saved.sessions.S2))
+  } finally {
+    await world.dispose()
+  }
+})
+
+await test('recount counts PTC dispatch starts once and skips inherited dispatches', async () => {
+  const stateFile = scratch('recount-ptc.json')
+  writeStateFile(stateFile, {
+    stats: { sessions: { PTCP: { tools: { read: { calls: 9, lastAt: 1 } }, days: {} } } },
+  })
+  const events = [
+    { type: 'tool/ptc-dispatch-start', time: 1700000000000, data: { name: 'read', subCallId: 'inherited' } },
+    { type: 'tool/ptc-dispatch', time: 1700000000010, data: { name: 'read', subCallId: 'inherited', isError: false } },
+    { type: 'session/end-seed', time: 1700000000020, data: { inherited: true } },
+    { type: 'tool/call', time: 1700000001000, data: { name: 'run_code' } },
+    { type: 'tool/ptc-dispatch-start', time: 1700000001100, data: { name: 'write', subCallId: 'ptc-1' } },
+    { type: 'tool/ptc-dispatch', time: 1700000001200, data: { name: 'write', subCallId: 'ptc-1', isError: false } },
+    { type: 'tool/ptc-dispatch-start', time: 1700000001300, data: { name: 'grep', subCallId: 'ptc-2' } },
+  ]
+  const world = makeWorld({
+    profile: { name: 'recount', home: scratch('recount-ptc-home') },
+    stateFile,
+    services: {
+      sessionQuery: {
+        async listSessions () { return [{ header: { id: 'PTCP' }, persisted: true }] },
+        async readSession () { return { inheritedEventCount: 2, events } },
+      },
+    },
+  })
+  try {
+    const response = await world.invoke('/plugins/dsh-tools-limit/recount', { method: 'POST', body: { scope: 'all' } })
+    assert(response.status === 200, 'PTC recount failed: ' + JSON.stringify(response.body))
+    assert(response.body.recount.calls === 2, 'PTC calls should count binding starts once, not the run_code root: ' + JSON.stringify(response.body.recount))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    const row = saved.stats.sessions.PTCP
+    assert(row?.tools?.read === undefined, 'inherited PTC dispatches leaked: ' + JSON.stringify(row))
+    assert(row?.tools?.run_code === undefined && row?.tools?.write?.calls === 1 && row?.tools?.grep?.calls === 1,
+      'PTC binding starts should count by name; inherited, run_code and settlements must not count: ' + JSON.stringify(row))
+  } finally {
+    await world.dispose()
+  }
+})
+
+await test('recount directory fallback applies the released seedLength cut', async () => {
+  const home = scratch('recount-legacy-seed-home')
+  const sessionDir = join(home, 'sessions', 'workspace-1', 'S1')
+  mkdirSync(sessionDir, { recursive: true })
+  const rows = [
+    { type: 'session', version: 1, id: 'S1', createdAt: 1700000000000, seedLength: 2, delegationDepth: 0 },
+    { type: 'tool/call', seq: 0, time: 1700000000000, data: { name: 'read' } },
+    { type: 'tool/call', seq: 1, time: 1700000001000, data: { name: 'search' } },
+    { type: 'tool/call', seq: 2, time: 1700000002000, data: { name: 'write' } },
+  ]
+  writeFileSync(join(sessionDir, 'session.v1.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+  const stateFile = scratch('recount-legacy-seed.json')
+  writeStateFile(stateFile)
+  const world = makeWorld({
+    profile: { name: 'recount', home },
+    stateFile,
+  })
+  try {
+    const response = await world.invoke('/plugins/dsh-tools-limit/recount', { method: 'POST', body: { scope: 'all' } })
+    assert(response.status === 200, 'legacy seedLength recount failed: ' + JSON.stringify(response.body))
+    assert(response.body.recount.calls === 1, 'inherited legacy calls leaked: ' + JSON.stringify(response.body.recount))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    const row = saved.stats.sessions.S1
+    assert(row?.tools?.read === undefined && row?.tools?.search === undefined && row?.tools?.write?.calls === 1,
+      'only rows after seedLength should count: ' + JSON.stringify(row))
+  } finally {
+    await world.dispose()
+  }
+})
+
+await test('live-only session listing cannot prune or replace stored statistics', async () => {
+  const stateFile = scratch('recount-live-only.json')
+  writeStateFile(stateFile, {
+    stats: {
+      sessions: {
+        OFFLINE: { tools: { read: { calls: 7, lastAt: 1 } }, days: {} },
+      },
+    },
+  })
+  const world = makeWorld({
+    profile: { name: 'recount', home: scratch('recount-live-only-home') },
+    stateFile,
+    services: {
+      sessionQuery: {
+        async listSessions () { return [{ header: { id: 'LIVE' }, live: true, persisted: false }] },
+        async readSession () {
+          return { events: [{ type: 'tool/call', time: 1700000000000, data: { name: 'write' } }] }
+        },
+      },
+    },
+  })
+  try {
+    const overview = await world.invoke('/plugins/dsh-tools-limit/overview')
+    assert(overview.status === 200, 'overview failed: ' + JSON.stringify(overview.body))
+    const afterOverview = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(afterOverview.stats.sessions.OFFLINE?.tools?.read?.calls === 7, 'overview deleted an offline statistics row')
+
+    const response = await world.invoke('/plugins/dsh-tools-limit/recount', { method: 'POST', body: { scope: 'all' } })
+    assert(response.status === 200, 'live-only recount failed: ' + JSON.stringify(response.body))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(saved.stats.sessions.OFFLINE?.tools?.read?.calls === 7, 'recount replaced offline history with a live-only listing')
+    assert(saved.stats.sessions.LIVE?.tools?.write?.calls === 1, 'live session was not scanned')
+  } finally {
+    await world.dispose()
+  }
+})
+
 await test('recount fallback decodes zstd frames and counts their events', async () => {
   const home = scratch('recount-fallback-home')
   const sessionDir = join(home, 'sessions', 'workspace-1', 'S1')
@@ -359,6 +543,53 @@ await test('recount falls back to sessionPersistence when sessionQuery listing f
     assert(response.body.recount.sessions === 1 && response.body.recount.calls === 1, 'bad fallback counts: ' + JSON.stringify(response.body))
     const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
     assert(saved.stats.sessions.P1.tools.read.calls === 1, 'persistence fallback row missing')
+  } finally {
+    await world.dispose()
+  }
+})
+
+await test('recount persistence fallback skips the inherited prefix from the log marker', async () => {
+  const logFile = scratch('inherited-persistence.jsonl')
+  const rows = [
+    { type: 'session', version: 4, id: 'P2', createdAt: 1700000000000, isSeeded: true, delegationDepth: 0 },
+    { type: 'tool/call', seq: 0, time: 1700000000000, data: { name: 'read' } },
+    { type: 'turn/end', seq: 1, time: 1700000000100, data: { reason: { kind: 'completed' } } },
+    { type: 'session/end-seed', seq: 2, time: 1700000000200, data: { inherited: true } },
+    { type: 'tool/call', seq: 3, time: 1700000001000, data: { name: 'write' } },
+    { type: 'turn/end', seq: 4, time: 1700000001100, data: { reason: { kind: 'completed' } } },
+    { type: 'compaction/end', seq: 5, time: 1700000001200, data: {} },
+  ]
+  writeFileSync(logFile, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+  const stateFile = scratch('recount-inherited-persistence.json')
+  writeStateFile(stateFile, {
+    sessions: { P2: { preset: 'standard', turnCount: 99, compactCount: 99, tools: {}, mcp: {} } },
+    stats: { sessions: { P2: { tools: { read: { calls: 9, lastAt: 1 } }, days: {} } } },
+  })
+  const world = makeWorld({
+    profile: { name: 'recount', home: scratch('recount-inherited-persistence-home') },
+    stateFile,
+    services: {
+      sessionQuery: {
+        async listSessions () { throw new Error('query listing exploded') },
+        async readSession () { return { events: [] } },
+      },
+      sessionPersistence: {
+        async list () {
+          return [{ header: { id: 'P2' }, location: { path: logFile } }]
+        },
+      },
+    },
+  })
+  try {
+    const response = await world.invoke('/plugins/dsh-tools-limit/recount', { method: 'POST', body: { scope: 'all' } })
+    assert(response.status === 200, 'persistence fallback inherited recount failed: ' + JSON.stringify(response.body))
+    assert(response.body.recount.calls === 1, 'inherited calls leaked: ' + JSON.stringify(response.body.recount))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    const row = saved.stats.sessions.P2
+    assert(row?.tools?.read === undefined && row?.tools?.write?.calls === 1,
+      'only child-owned calls should count: ' + JSON.stringify(row))
+    assert(saved.sessions.P2.turnCount === 1 && saved.sessions.P2.compactCount === 1,
+      'inherited turns/compactions leaked: ' + JSON.stringify(saved.sessions.P2))
   } finally {
     await world.dispose()
   }
@@ -505,10 +736,10 @@ await test('overview excludes archived and missing sessions, drops missing rows,
       sessionQuery: {
         async listSessions () {
           return [
-            { header: { id: 'ACTIVE' } },
-            { header: { id: 'ARCHIVED' } },
-            { header: { id: 'CHILD', origin: 'subagent', parentSession: 'ARCHIVED' } },
-            { header: { id: 'SIDE', origin: 'side', parentSession: 'ARCHIVED' } },
+            { header: { id: 'ACTIVE' }, persisted: true },
+            { header: { id: 'ARCHIVED' }, persisted: true },
+            { header: { id: 'CHILD', origin: 'subagent', parentSession: 'ARCHIVED' }, persisted: true },
+            { header: { id: 'SIDE', origin: 'side', parentSession: 'ARCHIVED' }, persisted: true },
           ]
         },
         async readSession () {
@@ -539,6 +770,98 @@ await test('overview excludes archived and missing sessions, drops missing rows,
       && saved.stats.sessions.LIVE_ONLY !== undefined && saved.stats.sessions.CHILD !== undefined
       && saved.stats.sessions.SIDE !== undefined, 'retained session rows were removed')
     assert(saved.stats.sessions.DELETED === undefined, 'deleted session row was not removed')
+  } finally {
+    await world.dispose()
+  }
+})
+
+await test('overview drops session records confirmed deleted by a complete listing', async () => {
+  const stateFile = scratch('session-record-prune.json')
+  const sessionRecord = () => ({
+    mode: 'follow',
+    tools: {},
+    loaded: [],
+    mcp: {},
+    compactCount: 0,
+    turnCount: 0,
+  })
+  const suggestionRecord = {
+    computedAt: 1,
+    compactCount: 0,
+    turnCount: 0,
+    items: [],
+  }
+  writeStateFile(stateFile, {
+    sessions: {
+      ACTIVE: sessionRecord(),
+      ARCHIVED: sessionRecord(),
+      LIVE_ONLY: sessionRecord(),
+      DELETED: sessionRecord(),
+    },
+    suggestions: {
+      ACTIVE: suggestionRecord,
+      DELETED: suggestionRecord,
+    },
+  })
+  const world = makeWorld({
+    profile: { name: 'session-record-prune', home: scratch('session-record-prune-home') },
+    stateFile,
+    services: {
+      workspaceRegistry: { archivedSessionIds: ['ARCHIVED'] },
+      sessions: { list: () => [{ id: 'LIVE_ONLY' }] },
+      sessionQuery: {
+        async listSessions () {
+          return [
+            { header: { id: 'ACTIVE' }, persisted: true },
+            { header: { id: 'ARCHIVED' }, persisted: true },
+          ]
+        },
+        async readSession () {
+          return { events: [] }
+        },
+      },
+    },
+  })
+  try {
+    const overview = await world.invoke('/plugins/dsh-tools-limit/overview')
+    assert(overview.status === 200, 'overview failed: ' + JSON.stringify(overview.body))
+    const flush = await world.invoke('/plugins/dsh-tools-limit/settings', {
+      method: 'POST', body: { enabled: true },
+    })
+    assert(flush.status === 200, 'settings flush failed')
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(saved.sessions.ACTIVE !== undefined && saved.sessions.ARCHIVED !== undefined
+      && saved.sessions.LIVE_ONLY !== undefined, 'retained session records were removed: ' + JSON.stringify(saved.sessions))
+    assert(saved.sessions.DELETED === undefined, 'deleted session record was not removed')
+    assert(saved.suggestions.ACTIVE !== undefined, 'live suggestion record was removed')
+    assert(saved.suggestions.DELETED === undefined, 'deleted session suggestion was not removed')
+  } finally {
+    await world.dispose()
+  }
+})
+
+await test('live-only session listing cannot prune session records', async () => {
+  const stateFile = scratch('session-record-live-only.json')
+  writeStateFile(stateFile, {
+    sessions: { OFFLINE: { mode: 'follow', tools: {}, loaded: [], mcp: {} } },
+    suggestions: { OFFLINE: { computedAt: 1, items: [] } },
+  })
+  const world = makeWorld({
+    profile: { name: 'session-record-live-only', home: scratch('session-record-live-only-home') },
+    stateFile,
+    services: {
+      sessionQuery: {
+        async listSessions () { return [{ header: { id: 'LIVE' }, live: true, persisted: false }] },
+        async readSession () { return { events: [] } },
+      },
+    },
+  })
+  try {
+    const overview = await world.invoke('/plugins/dsh-tools-limit/overview')
+    assert(overview.status === 200, 'overview failed: ' + JSON.stringify(overview.body))
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert(saved.sessions.OFFLINE !== undefined, 'live-only listing pruned an offline session record')
+    assert(saved.suggestions.OFFLINE !== undefined, 'live-only listing pruned an offline suggestion record')
   } finally {
     await world.dispose()
   }

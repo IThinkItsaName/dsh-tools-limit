@@ -538,6 +538,24 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   check('strict session denies at creation', JSON.stringify(denyOf('E')) === JSON.stringify(['pwsh', 'web_fetch', 'web_search']), JSON.stringify(denyOf('E')))
   await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { enabled: false } })
   check('disable releases all restrictions', denyOf('E').length === 0, JSON.stringify(denyOf('E')))
+  const pausedBefore = JSON.stringify(stateOf().sessions.E)
+  const pausedApply = await invoke('/plugins/dsh-tools-limit/apply', { method: 'POST', body: { session: 'E', tools: { pwsh: 'resident' } } })
+  const pausedModelState = await invoke('/plugins/dsh-tools-limit/model-state', { method: 'POST', body: { session: 'E', allowModelState: true } })
+  const pausedApplyAll = await invoke('/plugins/dsh-tools-limit/apply-all', { method: 'POST', body: { tools: { pwsh: 'resident' } } })
+  const pausedMcpSettings = await invoke('/plugins/dsh-tools-limit/mcp-settings', { method: 'POST', body: { server: 'gamma', managed: true } })
+  const pausedMcpApply = await invoke('/plugins/dsh-tools-limit/mcp-apply', { method: 'POST', body: { session: 'E', server: 'gamma', target: 'on' } })
+  for (const [label, result] of [
+    ['apply', pausedApply],
+    ['model-state', pausedModelState],
+    ['apply-all', pausedApplyAll],
+    ['mcp-settings', pausedMcpSettings],
+    ['mcp-apply', pausedMcpApply],
+  ]) {
+    check('paused Toolbox rejects direct ' + label,
+      result.status === 400 && /paused/i.test(String(result.body?.error ?? '')),
+      JSON.stringify({ status: result.status, body: result.body }))
+  }
+  check('paused-route rejections leave session state unchanged', JSON.stringify(stateOf().sessions.E) === pausedBefore)
   await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { enabled: true } })
   check('enable defers new denials', denyOf('E').length === 0 && (await view('E')).pendingRemovals.length === 3, JSON.stringify({ deny: denyOf('E'), pending: (await view('E')).pendingRemovals }))
   emit('session/event', 'E', { type: 'compaction/end', data: {} })
@@ -595,8 +613,8 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   check('removed preset override falls back to default', stateOf().sessions.H.snapshot?.policy?.web_fetch === undefined && stateOf().sessions.H.snapshot?.unlisted === 'resident', JSON.stringify(stateOf().sessions.H.snapshot))
 }
 
-// 11. chat/minimal stay special; PTC presets can be configured but remain
-// unmanaged until the PTC switch and route capability allow them.
+// 11. chat/minimal stay special; PTC presets can be configured and follow the
+// ordinary route-capability and dynamic-mode rules without a separate switch.
 {
   check('state is version 13 after load', stateOf().version === 13, String(stateOf().version))
   check(
@@ -859,6 +877,35 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     'runtime registration learns a third-party source',
     stateOf().sources?.probe_tool === 'dsh-source-probe',
     JSON.stringify({ internalGet: typeof internalGet, sources: stateOf().sources }),
+  )
+  const contextService = { register () { return () => {} } }
+  const providerService = { register () { return () => {} }, ctx: { fiber: { name: 'tools-provider' } } }
+  if (typeof internalGet === 'function') {
+    const requested = internalGet({ fiber: { name: 'probe-requester' } }, 'tools', undefined, () => contextService)
+    requested.register({ name: 'context_probe_tool', description: 'probe' })
+    contextService.register.call({
+      [Symbol.for('cordis.caller')]: { fiber: { name: 'probe-caller' } },
+      ctx: { fiber: { name: 'tools-provider' } },
+    }, { name: 'caller_probe_tool', description: 'probe' })
+    internalGet({ fiber: { name: 'root' } }, 'tools', undefined, () => providerService)
+    providerService.register({ name: 'provider_probe_tool', description: 'probe' })
+  }
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+  const learned = stateOf().sources ?? {}
+  check(
+    'a Context-shaped internal/get requester is attributed',
+    learned.context_probe_tool === 'probe-requester',
+    JSON.stringify(learned.context_probe_tool),
+  )
+  check(
+    'a traceable call attributes to its caller instead of the tools provider',
+    learned.caller_probe_tool === 'probe-caller',
+    JSON.stringify(learned.caller_probe_tool),
+  )
+  check(
+    'a raw provider receiver is not learned as a third-party source',
+    learned.provider_probe_tool === undefined,
+    JSON.stringify(learned.provider_probe_tool),
   )
   rmSync(probeDir, { recursive: true, force: true })
 }
@@ -1130,6 +1177,40 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     'global settings stats still aggregate across sessions',
     (overview.stats?.totals?.web_search?.calls ?? 0) >= 5,
     JSON.stringify(overview.stats?.totals?.web_search),
+  )
+  emit('session/event', 'P', {
+    type: 'tool/ptc-dispatch-start',
+    data: { name: 'read', subCallId: 'ptc-1' },
+    time: Date.now(),
+  })
+  emit('session/event', 'P', {
+    type: 'tool/ptc-dispatch-start',
+    data: { name: 'web_search', subCallId: 'ptc-2' },
+    time: Date.now(),
+  })
+  emit('session/event', 'P', {
+    type: 'tool/ptc-dispatch',
+    data: { name: 'web_search', subCallId: 'ptc-2', isError: false },
+    time: Date.now(),
+  })
+  emit('session/event', 'P', {
+    type: 'tool/call',
+    data: { name: 'run_code' },
+    time: Date.now(),
+  })
+  const ptcView = await view('P')
+  check(
+    'PTC inner dispatches count by binding name; settlements and the run_code root do not count',
+    ptcView.totals?.read?.calls === 1 &&
+      ptcView.totals?.web_search?.calls === 6 &&
+      ptcView.trend?.web_search?.week === 6 &&
+      ptcView.totals?.run_code === undefined,
+    JSON.stringify({
+      read: ptcView.totals?.read,
+      web_search: ptcView.totals?.web_search,
+      trend: ptcView.trend?.web_search,
+      run_code: ptcView.totals?.run_code,
+    }),
   )
 }
 
@@ -1937,13 +2018,13 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
       }),
     )
 
-    await invoke('/plugins/dsh-tools-limit/mcp-settings', {
-      method: 'POST',
-      body: { server: 'gamma', autoStopMinutes: 0, autoLoad: false },
-    })
     await invoke('/plugins/dsh-tools-limit/settings', {
       method: 'POST',
       body: { enabled: true },
+    })
+    await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+      method: 'POST',
+      body: { server: 'gamma', autoStopMinutes: 0, autoLoad: false },
     })
     await new Promise(resolve => setTimeout(resolve, 120))
     const finalGamma = (await invoke('/plugins/dsh-tools-limit/overview')).body
@@ -2244,6 +2325,7 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   defs.delete(name)
   handlers['tools/change']?.()
   await new Promise(resolve => setTimeout(resolve, 30))
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { enabled: true } })
   const removed = toolOf(await view(id), name)
   const knownAfterDelete = stateOf().sessions[id]?.knownTools ?? []
   defs.set(name, { name, description: 'header cycle tool re-added' })
@@ -2843,10 +2925,15 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   defs.delete('cua_run_code')
 }
 
-// PTC prototype: the root exposes only run_code; every managed tool is a
-// binding in the tools:sdk system section. The opt-in also requires a route
-// that can append that section as an in-history system update.
+// PTC: the root exposes only run_code; every managed tool is a binding in the
+// tools:sdk system section. There is no separate opt-in: PTC presets follow the
+// ordinary dynamic-mode rules once the route can append that section as an
+// in-history system update.
 {
+  await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { dynamicDefault: true, unlisted: 'on-demand' },
+  })
   const opsId = 'OPS1'
   const opsAgent = createAgent(opsId, 'ops-ptc')
   opsAgent.session.requestContext = () => ({ systemPromptUpdate: 'in-history' })
@@ -2854,17 +2941,7 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   scopeEvents['agent/created']({ agent: opsAgent })
   emit('session/event', opsId, { type: 'request/context', data: { systemPromptUpdate: 'in-history' } })
   check(
-    'ops-ptc stays unmanaged before the PTC prototype opt-in',
-    (await view(opsId)).managed === false
-      && !denyOf(opsId).includes('web_search') && !denyOf(opsId).includes('run_code'),
-    JSON.stringify({ managed: (await view(opsId)).managed, deny: denyOf(opsId) }),
-  )
-  await invoke('/plugins/dsh-tools-limit/settings', {
-    method: 'POST',
-    body: { ptcExperimental: true, dynamicDefault: true, unlisted: 'on-demand' },
-  })
-  check(
-    'ops-ptc becomes managed once opted in on an in-history route',
+    'ops-ptc is managed on an in-history route without a PTC opt-in',
     (await view(opsId)).managed === true
       && denyOf(opsId).includes('web_search') && !denyOf(opsId).includes('run_code'),
     JSON.stringify({ managed: (await view(opsId)).managed, deny: denyOf(opsId) }),
@@ -2977,11 +3054,40 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   )
   context = { systemPromptUpdate: 'in-history' }
   emit('session/event', id, { type: 'request/context', data: context })
+  // DSH 0.4 renamed tools.registered() to tools.getRegistration(): PTC binding
+  // definitions must still resolve so guidance/description survive the catalog.
+  {
+    const savedRegistered = services.tools.registered
+    const savedGetRegistration = services.tools.getRegistration
+    delete services.tools.registered
+    services.tools.getRegistration = (name, scope) => scopeDefs(scope).find(def => def.name === name)
+    const modernId = 'PTC_040'
+    const modern = createAgent(modernId, 'ptc')
+    modern.session.requestContext = () => ({ systemPromptUpdate: 'in-history' })
+    modern.session.requestHeader = () => ({ tools: [{ name: 'run_code' }] })
+    scopeEvents['agent/created']({ agent: modern })
+    emit('session/event', modernId, { type: 'request/context', data: { systemPromptUpdate: 'in-history' } })
+    const modernView = await view(modernId)
+    const modernRead = toolOf(modernView, 'read')
+    check(
+      'PTC bindings resolve definitions through 0.4 tools.getRegistration',
+      modernView.managed === true
+        && modernRead?.guidance === true && modernRead?.state === 'resident'
+        && modernRead?.description === 'read a file',
+      JSON.stringify(modernRead),
+    )
+    agents.delete(modernId)
+    scopeEvents['agent/disposed']({ agent: { id: modernId } })
+    delete stateOf().sessions[modernId]
+    services.tools.registered = savedRegistered
+    if (savedGetRegistration === undefined) delete services.tools.getRegistration
+    else services.tools.getRegistration = savedGetRegistration
+  }
   await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { ptcExperimental: false } })
   check(
-    'disabling the PTC prototype releases the binding mask',
-    !denyOf(id).includes('web_search') && !denyOf(id).includes('web_fetch')
-      && !denyOf(id).includes('run_code') && (await view(id)).managed === false,
+    'a legacy PTC opt-out field no longer disables management',
+    denyOf(id).includes('web_search') && denyOf(id).includes('web_fetch')
+      && !denyOf(id).includes('run_code') && (await view(id)).managed === true,
     JSON.stringify(denyOf(id)),
   )
   agents.delete(id)

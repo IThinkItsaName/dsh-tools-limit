@@ -61,6 +61,11 @@ for (const def of [
 ]) defs.set(def.name, def)
 
 const agents = new Map()
+// Per-Agent registries (AgentToolRegistry) register every tool up front but
+// only add some of them to an Agent later. `known` still lists the gated
+// names; `visible`/`getAll` include only the ones added to that Agent. Real
+// examples: document_* (office skill), exit_plan_mode, team_task_*.
+const gatedDefs = new Set()
 const mcpRows = []
 const mcpLeases = new Map()
 const mcpPauseCalls = []
@@ -122,6 +127,7 @@ function createAgent (id, preset) {
   const externalDeny = new Set()
   const guards = new Set()
   const own = new Set()
+  const added = new Set()
   const api = {
     restrict ({ deny: list }) {
       deny.clear()
@@ -135,15 +141,17 @@ function createAgent (id, preset) {
     },
     getAll () {
       return [...defs.values()].filter(def =>
-        (!deny.has(def.name) || own.has(def.name)) && !externalDeny.has(def.name) && !mcpPausedForTool(def.name))
+        (!deny.has(def.name) || own.has(def.name)) && !externalDeny.has(def.name) && !mcpPausedForTool(def.name)
+        && (!gatedDefs.has(def.name) || own.has(def.name) || added.has(def.name)))
     },
   }
   const agent = {
     id,
     session: { preset },
-    ctx: { tools: api, __scopeKey: { __scopeParent: presetScope(preset), __native: own } },
+    ctx: { tools: api, __scopeKey: { __scopeParent: presetScope(preset), __native: own, __agentId: id } },
     _deny: deny,
     _own: own,
+    _added: added,
     _externalDeny: externalDeny,
     _guards: guards,
   }
@@ -290,8 +298,24 @@ const services = {
   },
   tools: {
     register (def) { defs.set(def.name, def); return () => { defs.delete(def.name) } },
-    getAll: scope => scopeDefs(scope),
-    registered: name => defs.get(name),
+    getAll: scope => scopeDefs(scope).filter(def => !gatedDefs.has(def.name)),
+    visible (scope) {
+      let entries
+      if (scope?.__agentId !== undefined) {
+        entries = agents.get(scope.__agentId)?.ctx.tools.getAll() ?? []
+      } else {
+        entries = scopeDefs(scope).filter(def => !gatedDefs.has(def.name))
+      }
+      return new Map(entries.map(def => [def.name, def]))
+    },
+    registered (name, scope) {
+      const def = defs.get(name)
+      if (def === undefined) return undefined
+      if (!gatedDefs.has(name)) return def
+      if (scope?.__agentId === undefined) return undefined
+      const agent = agents.get(scope.__agentId)
+      return agent?.ctx.tools.getAll().some(entry => entry.name === name) === true ? def : undefined
+    },
     names (scope) {
       const native = scope?.__native ?? new Set()
       const known = new Set([...scopeDefs(scope).map(def => def.name), ...native])
@@ -3095,6 +3119,57 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   agents.delete(opsId)
   scopeEvents['agent/disposed']({ agent: { id: opsId } })
   defs.delete('run_code')
+}
+
+// 29. PTC catalogs follow the resolved binding surface, not every name the
+// scope knows. Per-Agent registries (office document tools, plan mode, agent
+// team) register their tools up front and add them to an Agent only when the
+// skill/feature activates. `names().known` lists them for every Agent, but
+// they are not bindings until added; the Toolbox must not show them with an
+// empty description or persist them in knownTools / deny.
+{
+  await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { dynamicDefault: true, unlisted: 'on-demand' },
+  })
+  defs.set('document_convert', { name: 'document_convert', description: 'Convert a document' })
+  gatedDefs.add('document_convert')
+  const id = 'PTC_GATED'
+  const agent = createAgent(id, 'ptc')
+  agent.session.requestContext = () => ({ systemPromptUpdate: 'in-history' })
+  agent.session.requestHeader = () => ({ tools: [{ name: 'run_code' }] })
+  scopeEvents['agent/created']({ agent })
+  emit('session/event', id, { type: 'request/context', data: { systemPromptUpdate: 'in-history' } })
+  const before = await view(id)
+  const beforeKnown = stateOf().sessions[id]?.knownTools ?? []
+  check(
+    'a PTC catalog omits per-Agent registry tools that were never added',
+    before.managed === true && toolOf(before, 'document_convert') === undefined
+      && !denyOf(id).includes('document_convert')
+      && !beforeKnown.includes('document_convert'),
+    JSON.stringify({ managed: before.managed, names: before.tools.map(entry => entry.name), deny: denyOf(id), known: beforeKnown }),
+  )
+  const overview = (await invoke('/plugins/dsh-tools-limit/overview')).body
+  check(
+    'a PTC preset matrix omits per-Agent registry tools never added to it',
+    overview.presetVisible?.ptc?.includes('read') === true
+      && overview.presetVisible?.ptc?.includes('document_convert') !== true,
+    JSON.stringify({ visible: overview.presetVisible?.ptc }),
+  )
+  agent._added.add('document_convert')
+  emit('session/event', id, { type: 'request/context', data: { systemPromptUpdate: 'in-history' } })
+  const after = await view(id)
+  const added = toolOf(after, 'document_convert')
+  check(
+    'a PTC catalog lists and manages a per-Agent registry tool once added',
+    added?.description === 'Convert a document' && added?.state === 'on-demand'
+      && denyOf(id).includes('document_convert'),
+    JSON.stringify(added && { description: added.description, state: added.state, deny: denyOf(id) }),
+  )
+  agents.delete(id)
+  scopeEvents['agent/disposed']({ agent: { id } })
+  defs.delete('document_convert')
+  gatedDefs.delete('document_convert')
 }
 
 const failed = results.filter(item => !item.pass)

@@ -27,6 +27,7 @@
 
 ### DSH 0.4 兼容
 
+- 修复 PTC 目录把“按 Agent 注册但未添加给该 Agent”的工具（如 office 技能加载前的 `document_*`、`exit_plan_mode`、`team_task_*`）误列为 binding 的问题：PTC 目录与预设矩阵改用 `tools.visible(scope)` 解析出的真实 binding 集合（Toolbox 自己隐藏的 binding 仍从缓存保留），这些条目不再以空描述出现在工具列表里，也不再写入会话 `knownTools` 与 deny 集合；没有 `visible()` 的旧宿主保留原来的 `names()` 回退。
 - 适配 DSH 0.4 的工具定义查询 API：0.4 把 `tools.registered(name, scope)` 改名为公开的 `tools.getRegistration(name, scope)`（返回同一 `ToolDefinition`）。之前 PTC 绑定定义查询会静默取不到定义，导致 PTC 预设矩阵与活动 PTC 会话里的 binding 丢失 `guidance` 标记和描述，guidance 受保护项可能被当成普通可调项。现在优先调用 `getRegistration`，旧宿主仍回退到 `registered`。
 - 放宽支持声明到 DSH 0.4 线：`engines.dsh` 与三个 DSH peer 改为 `>=0.3.0-rc.5 <0.5.0`，避免 0.4.0 正式版因旧上界 `<0.4.0` 被拒；本轮运行验证仍基于 0.4.0-alpha.1。
 - 补齐 Cordis 与 schemastery 的 peer 范围：追加 `^4.2.2-alpha.3` / `^3.20.2-alpha.3`，覆盖 DSH 0.4.0-alpha.1 / alpha.2 随附的预发布版本，避免标准 semver 下声明不匹配；DSH 的加载门禁仍只由 `engines.dsh` 决定。代码未变，运行基线为 0.4.0-alpha.2。

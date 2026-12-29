@@ -6,8 +6,20 @@
 
 - `dsh-live-compact` 的 `live_compact_context` 默认常驻：它位于预设外，而该插件的提示要求模型调用它；动态模式下不再被全局“预设外工具按需”默认隐藏。显式预设/会话覆盖仍然优先，会话视图与设置页基线显示为常驻。
 
+### dsh-ops 协同
+
+- 新增可选的系统提示词提示段 `dsh-tools-limit:ops-coordination`：当前会话同时可见 `tools_manager` 与 dsh-ops 的发现入口时，向模型说明 `tools_manager` 管理宿主、插件与 MCP 工具，dsh-ops 自己的 `ops_*` 能力由 dsh-ops 的发现入口负责。dsh-ops 未安装、被禁用、当前预设未暴露发现入口或 `tools_manager` 被隐藏时不出现；不改工具策略、权限或会话快照。
+
+### MCP 会话加载
+
+- 修复 MCP 服务器「加载时包含的工具」为空时，本会话加载开关仍显示「已加载」、实际没有任何工具进入模型工具面的问题：现在关闭空选中服务器的开启请求并给出原因（需先在设置里勾选工具），新会话的自动加载会跳过空选中的服务器；旧状态中 `target: on` 且 `active: []` 的无效记录在读取时收敛为未加载。会话页 MCP 卡在未选中工具时禁用开启开关并显示提示，设置页选中 0 个工具时也会显示警告。
+- 修复设置页修改 MCP「闲置后自动停止（分钟）」时整个设置页崩溃（`Cannot read properties of null (reading 'value')`）：此前在 `setDraft` 的 updater 里延迟读取 `event.currentTarget.value`，updater 在下次渲染执行时事件已结束；现在先取值再更新状态。
+- `tools_manager` 的 `load` 失败项改为结构化原因（`reason` / `nextAction` / `retryable` / `serverState` / `toolCount` / `retryAfterMs`，服务器级失败含 `sessionTarget`），`load(names)` 逐项给出 `reason`/`retryable`；connecting/reconnecting 或工具尚未注册的服务器最多等待约 8 秒再判定，failed/closed 会先尝试重启；工具描述补充状态与重试说明。
+- `tools_manager load` 的失败结果改为结构化：服务器条目带 `reason`、`error`、`nextAction`、`retryable`、`serverState`、`toolCount`、`selectedCount`（可重试时带 `retryAfterMs`，服务器级失败另带 `sessionTarget`），按 connecting / reconnecting / failed / closed / disabled / paused / waiting-* / 工具未注册 / 未选中工具 / 工具禁用等情况区分，不再把连接中的失败笼统归因到"没选工具"；`load(names)` 的每一项同样带 `reason` 与 `retryable`。模型发起的 `load` 遇到 connecting/reconnecting 或工具尚未注册时先最多等待约 8 秒再返回；`failed` / `closed` 服务器会尝试 `mcpManager.restart()`。`tools_manager` 描述补充状态机与重试说明。
+
 ### 界面整理
 
+- 设置页与相关弹窗说明文字精简，去掉重复叙述；预设矩阵与预设页的固定工具改为共用同一会话页组件和文案的可展开「固定 N 个（guidance / 受保护 / 不可管理）」折叠行，展开后显示同一条分类说明与工具列表（含「Agent 自有 · 无法隐藏」标记、预设内/预设外标签）；预设内/预设外的默认说明改为标签悬浮提示，固定工具列表跟随当前排序。
 - 会话页保留独立 hero；设置页不再重复宿主插件详情页的标题、简介和状态，改用紧凑的「工具面管理」控制条（运行中/已暂停、刷新、暂停/恢复），并明确它独立于宿主详情页的插件启停。会话页 MCP 卡片移除与顶栏重复的“刷新状态”按钮，统一使用顶栏刷新；只读的 MCP 残留行使用统一的弱化样式。
 - 全圆控件（Switch、Pill、Tag、状态点、条形轨等）补齐 `corner-shape: round`，避免被宿主全局 superellipse 变形；粗指针下输入框使用 16px，spinner 遵循 `prefers-reduced-motion`。
 - 会话页：动态模式关闭时禁用「允许模型修改工具状态」并说明原因；MCP 卡片对未托管服务器显示“自动加载、自动停止与工具默认在托管并保存前不生效”；全局活跃会话数改用独立标签；建议行不再显示内部 `hot` / `idle` 规则 ID。
@@ -27,6 +39,8 @@
 
 ### DSH 0.4 兼容
 
+- 适配 DSH 0.4.1-alpha.1：内置 `cordis` 预设已移除，静态官方工具表把 `cua` / `cua_run_code` 的来源包改为 `@deepseek-ai/dsh-tool-cua`；读取旧状态时清理已移除 `cordis` 预设的旧预设/动态覆盖（自定义 `cordis` 预设从当前默认值开始）；同步更新相关注释与文档。
+- 会话页的 `conversation.view` 迁移到 DSH 0.4.0-alpha.2 起的滚动区新布局：移除宿主已不再读取的 `data-conversation-composer-overlay` 标记，改用升级指南给出的 `flex: 1 1 0` / `min-height: 0` / `z-index: 1` / `margin-block` 声明并保留自身滚动；隐藏宿主 composer 所用 `data-conversation-content` 与 `data-conversation-region="composer"` 属性在 0.4.0-rc.1 仍存在，本轮运行验证基线为 0.4.0-rc.1。
 - 修复 PTC 目录把“按 Agent 注册但未添加给该 Agent”的工具（如 office 技能加载前的 `document_*`、`exit_plan_mode`、`team_task_*`）误列为 binding 的问题：PTC 目录与预设矩阵改用 `tools.visible(scope)` 解析出的真实 binding 集合（Toolbox 自己隐藏的 binding 仍从缓存保留），这些条目不再以空描述出现在工具列表里，也不再写入会话 `knownTools` 与 deny 集合；没有 `visible()` 的旧宿主保留原来的 `names()` 回退。
 - 适配 DSH 0.4 的工具定义查询 API：0.4 把 `tools.registered(name, scope)` 改名为公开的 `tools.getRegistration(name, scope)`（返回同一 `ToolDefinition`）。之前 PTC 绑定定义查询会静默取不到定义，导致 PTC 预设矩阵与活动 PTC 会话里的 binding 丢失 `guidance` 标记和描述，guidance 受保护项可能被当成普通可调项。现在优先调用 `getRegistration`，旧宿主仍回退到 `registered`。
 - 放宽支持声明到 DSH 0.4 线：`engines.dsh` 与三个 DSH peer 改为 `>=0.3.0-rc.5 <0.5.0`，避免 0.4.0 正式版因旧上界 `<0.4.0` 被拒；本轮运行验证仍基于 0.4.0-alpha.1。

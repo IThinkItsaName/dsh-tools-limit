@@ -21,6 +21,9 @@ const z = { string() { return chain() }, object(value) { return value } }`)
 const scopeOf = ctx => ctx?.__scopeKey
 const scopeParentOf = key => key?.__scopeParent`)
   .replace("import { isAgentLoopRequest, projectToolUpdates } from '@deepseek-ai/dsh-llm'", `import { isAgentLoopRequest, projectToolUpdates } from '${cacheStubUrl}'`)
+  // Shorten the model-issued load wait so the retryable connecting tests do not
+  // sleep the production eight seconds.
+  .replace('const MCP_LOAD_WAIT_MS = 8000', 'const MCP_LOAD_WAIT_MS = 300')
 
 writeFileSync(scratch('ts-under-test.mjs'), source)
 copyFileSync(join(libDir, 'mcp-pause-compat.js'), scratch('mcp-pause-compat.js'))
@@ -70,6 +73,7 @@ const mcpRows = []
 const mcpLeases = new Map()
 const mcpPauseCalls = []
 const mcpReleaseCalls = []
+const mcpRestartCalls = []
 const configEntries = []
 let mcpConfigServers = {}
 let toolUpdateMode = 'addition-only'
@@ -85,6 +89,7 @@ const listenerOptions = {}
 const scopeEvents = {}
 const pluginBundles = []
 const effectCleanups = []
+const promptSections = new Map()
 
 // Preset generation scopes: the plugin's own plugin tools per preset. Global
 // tools (tools_manager, web_fetch, ...) are outside every preset and thus absent.
@@ -230,6 +235,9 @@ const mcpManagerStub = {
     paused: (mcpLeases.get(row.name)?.size ?? 0) > 0,
   })),
   isPaused: name => (mcpLeases.get(name)?.size ?? 0) > 0,
+  async restart (name) {
+    mcpRestartCalls.push(name)
+  },
   config: {
     servers: {
       get: () => mcpConfigServers,
@@ -267,6 +275,14 @@ const mcpManagerStub = {
 
 const services = {
   agents: { list: () => [...agents.values()], get: id => agents.get(id) },
+  systemPrompt: {
+    section (definition) {
+      promptSections.set(definition.name, definition)
+      return () => {
+        if (promptSections.get(definition.name) === definition) promptSections.delete(definition.name)
+      }
+    },
+  },
   agentPresets: {
     presetForSession: session => session?.preset ?? null,
     acquireScope: async id => ({
@@ -347,6 +363,8 @@ const ctx = {
       on (name, fn) { scopeEvents[name] = fn; return () => {} },
       agents: services.agents,
       tools: services.tools,
+      systemPrompt: services.systemPrompt,
+      effect (fn, label) { return ctx.effect(fn, label) },
     }
     callback(scope)
   },
@@ -1668,6 +1686,205 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     method: 'POST',
     body: { server: 'alpha', selected: null },
   })
+}
+
+// 20b. A managed server with an explicit empty selection has nothing to load.
+//      Enabling it for a session (UI toggle or tools_manager) must be rejected
+//      rather than creating a record that reads as loaded with zero tools, and
+//      autoLoad must skip it instead of creating that dead record.
+{
+  const alphaNames = ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8'].map(suffix => `mcp__alpha__${suffix}`)
+  await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: 'alpha', selected: [] },
+  })
+  createAgent('MCP_EMPTY_SELECTION', 'standard')
+  scopeEvents['agent/created']({ agent: agents.get('MCP_EMPTY_SELECTION') })
+  const rejected = await invoke('/plugins/dsh-tools-limit/mcp-apply', {
+    method: 'POST',
+    body: { session: 'MCP_EMPTY_SELECTION', server: 'alpha', target: 'on' },
+  })
+  const tm = [...defs.values()].find(def => def.name === 'tools_manager')
+  const rejectedTool = await tm.execute({ action: 'load', servers: ['alpha'] }, {
+    agent: agents.get('MCP_EMPTY_SELECTION'),
+  })
+  const emptyView = await view('MCP_EMPTY_SELECTION')
+  check(
+    'loading a server with no selected tools is rejected instead of reporting loaded',
+    rejected.status === 400 &&
+      /no tools selected/.test(String(rejected.body?.error ?? '')) &&
+      stateOf().sessions.MCP_EMPTY_SELECTION?.mcp?.alpha === undefined &&
+      alphaNames.every(name => denyOf('MCP_EMPTY_SELECTION').includes(name)) &&
+      rejectedTool.servers?.[0]?.status === 'not-available' &&
+      /no tools selected/.test(String(rejectedTool.servers?.[0]?.error ?? '')) &&
+      stateOf().sessions.MCP_EMPTY_SELECTION?.mcp?.alpha === undefined &&
+      emptyView.mcpServers?.find(server => server.name === 'alpha')?.selected?.length === 0 &&
+      emptyView.mcpServers?.find(server => server.name === 'alpha')?.session === null,
+    JSON.stringify({
+      rejected: { status: rejected.status, body: rejected.body },
+      tool: rejectedTool,
+      session: stateOf().sessions.MCP_EMPTY_SELECTION?.mcp,
+      view: emptyView.mcpServers?.find(server => server.name === 'alpha'),
+    }),
+  )
+  await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: 'alpha', autoLoad: true },
+  })
+  createAgent('MCP_EMPTY_AUTO', 'standard')
+  scopeEvents['agent/created']({ agent: agents.get('MCP_EMPTY_AUTO') })
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+  check(
+    'autoLoad skips a server whose selection list is empty',
+    stateOf().sessions.MCP_EMPTY_AUTO?.mcp?.alpha === undefined &&
+      alphaNames.every(name => denyOf('MCP_EMPTY_AUTO').includes(name)),
+    JSON.stringify({ session: stateOf().sessions.MCP_EMPTY_AUTO?.mcp, deny: denyOf('MCP_EMPTY_AUTO') }),
+  )
+  await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: 'alpha', autoLoad: false, selected: null },
+  })
+}
+
+// 20c. Load failures are state-specific and structured: a connecting server
+//      waits briefly, then reports reason/serverState/toolCount/retryAfterMs;
+//      name loads carry per-item reasons; failed servers are restarted lazily.
+{
+  const alphaNames = ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8'].map(suffix => `mcp__alpha__${suffix}`)
+  const tm = [...defs.values()].find(def => def.name === 'tools_manager')
+  const row = () => mcpRows.find(candidate => candidate.name === 'alpha')
+  await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: 'alpha', selected: [] },
+  })
+  createAgent('MCP_REASONS', 'standard')
+  scopeEvents['agent/created']({ agent: agents.get('MCP_REASONS') })
+  const exec = { agent: agents.get('MCP_REASONS') }
+
+  row().status = { state: 'connecting', toolCount: 0 }
+  const connecting = await tm.execute({ action: 'load', servers: ['alpha'] }, exec)
+  const connectingRow = connecting.servers?.[0]
+  check(
+    'a still-connecting server load fails with structured retryable details',
+    connectingRow?.status === 'not-available' &&
+      connectingRow?.reason === 'server-connecting' &&
+      connectingRow?.serverState === 'connecting' &&
+      connectingRow?.toolCount === 0 &&
+      connectingRow?.selectedCount === 0 &&
+      connectingRow?.retryable === true &&
+      connectingRow?.retryAfterMs === 5000 &&
+      /connecting/.test(String(connectingRow?.error ?? '')) &&
+      /0 tools selected/.test(String(connectingRow?.error ?? '')) &&
+      /names:\[\.\.\.\]/.test(String(connectingRow?.nextAction ?? '')) &&
+      stateOf().sessions.MCP_REASONS?.mcp?.alpha === undefined,
+    JSON.stringify({ result: connectingRow, session: stateOf().sessions.MCP_REASONS?.mcp }),
+  )
+
+  row().status = { state: 'connecting', toolCount: 0 }
+  setTimeout(() => {
+    row().status = { state: 'connected', toolCount: alphaNames.length }
+  }, 60)
+  const connectedEmpty = await tm.execute({ action: 'load', servers: ['alpha'] }, exec)
+  const emptyRow = connectedEmpty.servers?.[0]
+  check(
+    'a server that connects during the wait reports no-tools-selected with connected facts',
+    emptyRow?.status === 'not-available' &&
+      emptyRow?.reason === 'no-tools-selected' &&
+      emptyRow?.serverState === 'connected' &&
+      emptyRow?.toolCount === alphaNames.length &&
+      emptyRow?.selectedCount === 0 &&
+      emptyRow?.retryable === false &&
+      /load specific tools by name/.test(String(emptyRow?.error ?? '')),
+    JSON.stringify(emptyRow),
+  )
+
+  await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: 'alpha', selected: null },
+  })
+  row().status = { state: 'connecting', toolCount: 0 }
+  setTimeout(() => {
+    row().status = { state: 'connected', toolCount: alphaNames.length }
+  }, 60)
+  const waited = await tm.execute({ action: 'load', servers: ['alpha'] }, exec)
+  check(
+    'load waits for a connecting server and succeeds once it is ready',
+    waited.servers?.[0]?.status === 'loaded' &&
+      stateOf().sessions.MCP_REASONS?.mcp?.alpha?.target === 'on' &&
+      stateOf().sessions.MCP_REASONS?.mcp?.alpha?.active === null,
+    JSON.stringify({ result: waited, session: stateOf().sessions.MCP_REASONS?.mcp?.alpha }),
+  )
+
+  const unknown = await tm.execute({ action: 'load', names: ['mcp__alpha__no_such_tool'] }, exec)
+  check(
+    'loading an unpublished MCP tool name returns a per-item reason',
+    unknown.results?.[0]?.status === 'not-available' &&
+      unknown.results?.[0]?.reason === 'tool-not-registered' &&
+      unknown.results?.[0]?.retryable === false &&
+      unknown.results?.[0]?.server === 'alpha',
+    JSON.stringify(unknown.results?.[0]),
+  )
+  await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: 'alpha', tools: { [alphaNames[0]]: 'off' } },
+  })
+  const disabled = await tm.execute({ action: 'load', names: [alphaNames[0]] }, exec)
+  await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: 'alpha', tools: { [alphaNames[0]]: null } },
+  })
+  check(
+    'loading a disabled/unpublished tool returns tool-disabled',
+    disabled.results?.[0]?.status === 'not-available' &&
+      disabled.results?.[0]?.reason === 'tool-disabled' &&
+      disabled.results?.[0]?.retryable === false,
+    JSON.stringify(disabled.results?.[0]),
+  )
+
+  createAgent('MCP_WAIT_NAME', 'standard')
+  scopeEvents['agent/created']({ agent: agents.get('MCP_WAIT_NAME') })
+  const execName = { agent: agents.get('MCP_WAIT_NAME') }
+  row().status = { state: 'connecting', toolCount: 0 }
+  const nameConnecting = await tm.execute({ action: 'load', names: [alphaNames[1]] }, execName)
+  check(
+    'loading by name while the server stays connecting reports retryable details',
+    nameConnecting.results?.[0]?.status === 'not-available' &&
+      nameConnecting.results?.[0]?.reason === 'server-connecting' &&
+      nameConnecting.results?.[0]?.serverState === 'connecting' &&
+      nameConnecting.results?.[0]?.retryable === true &&
+      nameConnecting.results?.[0]?.retryAfterMs === 5000,
+    JSON.stringify(nameConnecting.results?.[0]),
+  )
+
+  const savedDefs = new Map(alphaNames.map(name => [name, defs.get(name)]))
+  for (const name of alphaNames) defs.delete(name)
+  row().status = { state: 'connecting', toolCount: 0 }
+  setTimeout(() => {
+    for (const [name, definition] of savedDefs) defs.set(name, definition)
+    row().status = { state: 'connected', toolCount: alphaNames.length }
+  }, 60)
+  const waitedName = await tm.execute({ action: 'load', names: [alphaNames[2]] }, execName)
+  check(
+    'loading by name waits for reconnection and tool registration, then loads',
+    waitedName.results?.[0]?.status === 'loaded',
+    JSON.stringify(waitedName.results?.[0]),
+  )
+
+  row().status = { state: 'failed', toolCount: 0 }
+  const failed = await tm.execute({ action: 'load', servers: ['alpha'] }, exec)
+  check(
+    'a failed server load triggers a lazy restart and reports server-connect-failed',
+    failed.servers?.[0]?.status === 'not-available' &&
+      failed.servers?.[0]?.reason === 'server-connect-failed' &&
+      failed.servers?.[0]?.retryable === true &&
+      mcpRestartCalls.includes('alpha'),
+    JSON.stringify({ result: failed.servers?.[0], restarts: mcpRestartCalls }),
+  )
+  row().status = { state: 'connected', toolCount: alphaNames.length }
+  agents.delete('MCP_WAIT_NAME')
+  scopeEvents['agent/disposed']({ agent: { id: 'MCP_WAIT_NAME' } })
+  agents.delete('MCP_REASONS')
+  scopeEvents['agent/disposed']({ agent: { id: 'MCP_REASONS' } })
 }
 
 // 21. Named-tool loads are uncapped; old load-limit endpoints are rejected;
@@ -3170,6 +3387,53 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   scopeEvents['agent/disposed']({ agent: { id } })
   defs.delete('document_convert')
   gatedDefs.delete('document_convert')
+}
+
+// 30. The dsh-ops coordination prompt is visible only while both discovery
+// surfaces are actually admitted in the viewing scope.
+{
+  const section = promptSections.get('dsh-tools-limit:ops-coordination')
+  check(
+    'dsh-ops coordination system prompt section is registered',
+    section !== undefined && section.order === 3050 && section.interpolate === false
+      && typeof section.text === 'function'
+      && String(section.retirement ?? '').includes('tools_manager'),
+    JSON.stringify(section && { order: section.order, interpolate: section.interpolate, retirement: section.retirement }),
+  )
+  const id = 'OPS_HINT'
+  const agent = createAgent(id, 'standard')
+  scopeEvents['agent/created']({ agent })
+  const context = () => ({ scope: agent.ctx.__scopeKey })
+  check(
+    'dsh-ops coordination prompt stays silent when ops tools are absent',
+    section?.text(context()) === '',
+    section?.text(context()),
+  )
+  defs.set('ops_discover_tools', { name: 'ops_discover_tools', description: 'discover dsh-ops tools' })
+  check(
+    'dsh-ops coordination prompt states the split when both entries are visible',
+    String(section?.text(context())).includes('tools_manager')
+      && String(section?.text(context())).includes('ops_*')
+      && String(section?.text(context())).includes('not by `tools_manager`'),
+    section?.text(context()),
+  )
+  const hideManager = agent.ctx.tools.restrict({ deny: ['tools_manager'] })
+  check(
+    'dsh-ops coordination prompt disappears when tools_manager is hidden',
+    section?.text(context()) === '',
+    section?.text(context()),
+  )
+  hideManager()
+  const hideOps = agent.ctx.tools.restrict({ deny: ['ops_discover_tools'] })
+  check(
+    'dsh-ops coordination prompt disappears when the ops discovery entry is hidden',
+    section?.text(context()) === '',
+    section?.text(context()),
+  )
+  hideOps()
+  agents.delete(id)
+  scopeEvents['agent/disposed']({ agent: { id } })
+  defs.delete('ops_discover_tools')
 }
 
 const failed = results.filter(item => !item.pass)

@@ -482,7 +482,7 @@ const test = (...args) => { if (!renderCase(...args)) failures += 1 }
 /* ----------------------------------------------------- settings card */
 test('settings overview tab shows summary and navigation', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'overview', null, null, false, false],
-}, ['工具面管理', '运行中', '概览', '工具', '总调用请求', '上次重算', '规则', '全局默认、各预设工具矩阵与覆盖在「策略」'], null, ['Toolbox · 工具管理', '预设外工具默认', '新会话允许模型修改工具状态', '立即重算'])
+}, ['工具面管理', '运行中', '概览', '工具', '总调用请求', '上次重算', '规则', '「策略」管默认与预设覆盖'], null, ['Toolbox · 工具管理', '预设外工具默认', '新会话允许模型修改工具状态', '立即重算'])
 
 test('settings tabs place data after MCP', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'overview', null, null, false, false],
@@ -492,16 +492,16 @@ test('settings policy has no separate PTC switch above the preset dynamic mode',
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
 }, [
-  '全局默认', '以上三项默认只影响之后新建的会话', '此预设的动态模式', '预设覆盖',
-], ['以上三项默认只影响之后新建的会话', '此预设的动态模式'], ['PTC 动态工具', '启用 PTC 动态工具', '切换会立即重新应用到活动 PTC 会话'])
+  '全局默认', '以上默认只影响之后新建的会话', '此预设的动态模式', '预设覆盖',
+], ['以上默认只影响之后新建的会话', '此预设的动态模式'], ['PTC 动态工具', '启用 PTC 动态工具', '切换会立即重新应用到活动 PTC 会话'])
 
 test('PTC preset renders a binding matrix like other presets', SettingsCard, cardProps, {
   SettingsCard: [ptcPresetData, false, null, 'presets', null, null, false, false],
-  PresetsTab: ['ptc', {}, '', false, false, null, 'name', {}],
+  PresetsTab: ['ptc', {}, '', false, false, null, 'name', {}, null, true],
   MenuSelect: [true],
 }, [
   '预设', 'PTC', 'web_search', 'read', '保存预设', '重置该预设', '应用到所有活动会话',
-  '极简与 chat 是特殊预设', 'PTC 系预设与其他预设一样出现在矩阵中',
+  'minimal 与 chat 不参与管理', 'PTC 系预设仅在路由支持 in-history 更新时受管',
 ], null, ['PTC 动态工具（实验）'])
 
 test('settings policy with no manageable presets keeps only defaults and the empty notice', SettingsCard, cardProps, {
@@ -509,7 +509,7 @@ test('settings policy with no manageable presets keeps only defaults and the emp
   PresetsTab: ['', {}, '', false, false, null, 'name', {}],
 }, [
   '全局默认',
-  '没有可管理的预设', '极简与 chat 是特殊预设', '始终不参与管理',
+  '没有可管理的预设', 'minimal 与 chat 不参与管理', 'PTC 系预设仅在路由支持 in-history 更新时受管',
 ], null, ['此预设的动态模式', '保存预设', 'PTC 动态工具'])
 
 test('preset menu does not contain the old PTC sentinel option', SettingsCard, cardProps, {
@@ -521,7 +521,7 @@ test('preset menu does not contain the old PTC sentinel option', SettingsCard, c
 test('settings policy: preset title dropdown', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
-}, ['预设', '此预设的动态模式', '跟随全局', 'cordis', '预设覆盖', '极简与 chat 是特殊预设，始终不参与管理'])
+}, ['预设', '此预设的动态模式', '跟随全局', 'cordis', '预设覆盖', 'minimal 与 chat 不参与管理'])
 
 test('settings policy: preset without overrides says no overrides', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
@@ -609,9 +609,14 @@ test('settings policy: bundle groups merge components and use plugin titles', Se
 
 test('settings policy: native tools stay resident, outside tools follow on-demand', SettingsCard, cardProps, {
   SettingsCard: [onDemandData, false, null, 'presets', null, null, false, false],
-  PresetsTab: ['standard', {}, '', false, false, null, 'name', {}],
-}, ['预设内', '预设外', '预设内工具与官方时间线工具默认常驻（standard 的 plugin_manager 默认按需）；预设外工具使用全局默认（按需）；固定工具（guidance / 受保护）始终常驻；只属于其它预设的工具不列入本预设。'],
+  PresetsTab: ['standard', {}, '', false, false, null, 'name', {}, null, true],
+}, ['预设内', '预设外', '固定 2 个（guidance / 受保护 / 不可管理）', '无法隐藏，按常驻显示'],
 ['pwsh', '[restore-disabled]', '●常驻', 'web_fetch', '[restore-disabled]', '○常驻', '●按需', 'web_search', '[restore-disabled]', '○常驻', '●按需'])
+
+test('settings policy: fixed tools collapse into one disclosure row', SettingsCard, cardProps, {
+  SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['standard', {}, '', false, false, null, 'name', {}],
+}, ['固定 2 个（guidance / 受保护 / 不可管理）'], null, ['无法隐藏，按常驻显示', 'Read a file from the workspace.'])
 
 test('settings policy: restore icon is gray only when at default', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
@@ -653,12 +658,12 @@ test('settings rules: overview names both trigger intervals', SettingsCard, card
 test('settings policy: model-state default for new sessions', SettingsCard, cardProps, {
   SettingsCard: [{ ...rawData, defaults: { unlisted: 'resident', allowModelState: true } }, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
-}, ['新会话允许模型修改工具状态', '会话「工具管理」页可单独覆盖', '新会话允许模型修改工具状态 | [on]'])
+}, ['新会话允许模型修改工具状态', '模型可在常驻 / 按需间切换未禁用的可配置工具', '新会话允许模型修改工具状态 | [on]'])
 
 test('settings data tab', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'data', null, null, false, false],
   DataTab: [true, null],
-}, ['调用请求统计', '按总调用请求次数排序，显示前 12 个工具；包含被拒绝或未执行的调用，PTC 内部调用按实际工具名计入；已归档和已删除的会话不计入', '从会话日志重算', '从日志重算压缩次数与对话轮数', '立即重算'], null, ['启动时自动重算', '保存重算设置'])
+}, ['调用请求统计', '按调用请求次数排序（前 12 个）；包含被拒绝或未执行的调用，PTC 内部调用按实际工具名计入；不含已归档和已删除的会话', '从会话日志重算', '从日志重算压缩次数与对话轮数', '立即重算'], null, ['启动时自动重算', '保存重算设置'])
 
 test('settings data tab shows the pending recount operation', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'data', null, null, false, false],
@@ -667,12 +672,12 @@ test('settings data tab shows the pending recount operation', SettingsCard, card
 
 test('settings disabled state explains which settings remain editable', SettingsCard, cardProps, {
   SettingsCard: [enabledData, false, null, 'overview', null, null, false, false],
-}, ['工具面管理已暂停：默认策略、规则、重算设置与 MCP 残留清理仍可用', '会立即作用于活动会话的操作保持禁用'])
+}, ['已暂停：默认策略、规则与统计仍可编辑', '会立即作用于活动会话的操作保持禁用'])
 
 test('settings disabled state keeps new-session defaults editable after the PTC switch is retired', SettingsCard, cardProps, {
   SettingsCard: [enabledData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
-}, ['动态模式默认', '以上三项默认只影响之后新建的会话'], null, ['PTC 动态工具', '启用 PTC 动态工具'])
+}, ['动态模式默认', '以上默认只影响之后新建的会话'], null, ['PTC 动态工具', '启用 PTC 动态工具'])
 
 test('settings rules card reports when evaluation is off', SettingsCard, cardProps, {
   SettingsCard: [{
@@ -686,8 +691,8 @@ test('settings enable modal', SettingsCard, cardProps, {
 }, [
   '恢复工具管理？',
   '不在最新请求头中的工具会立即隐藏',
-  '仍在请求头中的工具移除将在各自下次成功压缩后生效',
-  '目标为禁用的工具在等待期间即不可调用',
+  '仍在请求头中的会在各自下次成功压缩后移除',
+  '等待期间目标为禁用的工具已不可调用',
   '立即应用到现有会话',
   '恢复',
   '取消',
@@ -697,7 +702,7 @@ test('settings enable modal explains the immediate-apply option when checked', S
   SettingsCard: [enabledData, false, null, 'overview', null, 'enable', true, false],
 }, [
   '恢复工具管理？',
-  '仍在请求头中的工具移除也会立即应用',
+  '仍在请求头中的移除也会立即应用',
   '可能让这些会话重新读取整段上下文',
 ])
 
@@ -725,11 +730,11 @@ test('session call frequency sits after tool tags and before state pills', Toolb
 
 test('session shows an Agent-own tool as fixed and unmanageable', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [unmanageableSessionData, false, null, '', 'all', false, true, {}, false, null, null, false, 'name', {}],
-}, ['固定 3 个（guidance / 受保护 / 不可管理）', 'cua_run_code', 'Agent 自有 · 无法隐藏', 'Toolbox 无法隐藏，按常驻显示'])
+}, ['固定 3 个（guidance / 受保护 / 不可管理）', 'cua_run_code', 'Agent 自有 · 无法隐藏', '无法隐藏，按常驻显示'])
 
 test('session model state permission is off by default', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [sessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
-}, ['允许模型修改工具状态', '默认跟随设置页「策略 → 全局默认」', '允许模型修改工具状态 | [off]'])
+}, ['允许模型修改工具状态', '默认跟随「策略 → 全局默认」的同名开关', '允许模型修改工具状态 | [off]'])
 
 test('session model state permission can be switched on', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [{ ...sessionData, allowModelState: true }, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
@@ -844,11 +849,11 @@ test('session reset confirmation', ToolboxView, { t, sessionId: 'session-1' }, {
 
 test('session dynamic off notice', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [dynamicOffData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
-}, ['动态模式 关', '动态模式 | [off]', '动态模式关闭：本预设可用且未禁用的工具保持常驻'])
+}, ['动态模式 关', '动态模式 | [off]', '动态模式关闭：未禁用的工具保持常驻'])
 
 test('session special preset read-only notice', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [specialData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
-}, ['未纳入管理', '此预设不参与工具管理', 'PTC 系预设需要模型路由支持 in-history 系统更新'])
+}, ['未纳入管理', '此预设不参与工具管理', 'PTC 系预设需路由支持 in-history 更新'])
 
 test('session loading state', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [null, true, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
@@ -899,11 +904,11 @@ test('settings MCP tab shows localized server metadata and hints without a load 
   'MCP 服务器', '受管 1 / 共 2',
   'demo', 'remote', '已连接', '连接失败', '已暂停', '已禁用',
   '传输 stdio', '加载方式 预加载', '加载方式 按需', '活跃会话 1', '活跃会话 3',
-  '加载时包含的工具', '勾选决定加载此服务器时要拉取哪些工具', '由 Toolbox 管理', '保存服务器',
+  '加载时包含的工具', '勾选决定加载此服务器时拉取哪些工具', '由 Toolbox 管理', '保存服务器',
   '新会话默认加载此服务器', '闲置后自动停止（分钟）',
   '工具选择与默认状态', '已选 2/2', '已选 1/2', '全选', '全不选',
-  '回退默认状态', '显式覆盖仍然优先', '旧会话不会被追溯地自动加载', '自动停止默认关闭',
-  '尚未由 Toolbox 管理', '打开「由 Toolbox 管理」并保存前不会生效',
+  '回退默认', '显式覆盖优先', '旧会话不会被追溯加载', '自动停止默认关闭',
+  '尚未由 Toolbox 管理', '开启托管前不生效',
 ], [], [
   '工具加载 eager', '工具加载 on-demand', '消费者', '单次 load 的工具名上限', '保存上限',
   'Ping the demo server.', 'Search remote.', '已移除的 MCP 服务器',
@@ -955,7 +960,7 @@ test('settings MCP tab with a manager and no servers shows a guided empty state'
   SettingsCard: [noMcpServersData, false, null, 'mcp', null, null, false, false],
 }, [
   'MCP 服务器', '暂无服务器', '暂时没有 MCP 服务器',
-  '在官方 MCP 管理器中添加并启用服务器后',
+  '在官方 MCP 管理器中启用服务器后会出现在这里',
 ])
 
 const noMcpPauseData = { ...rawData, mcpPauseSupported: false }
@@ -972,6 +977,11 @@ test('settings MCP: server save errors are shown', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'mcp', null, null, false, false],
   McpServerCard: [{ managed: true, autoLoad: true, autoStop: '10', selected: null, tools: {} }, false, false, { kind: 'error', message: 'conversion failed: mcp config locked' }],
 }, ['conversion failed: mcp config locked'])
+
+test('settings MCP: an empty selection warns that nothing will load', SettingsCard, cardProps, {
+  SettingsCard: [rawData, false, null, 'mcp', null, null, false, false],
+  McpServerCard: [{ managed: true, autoLoad: false, autoStop: '0', selected: [], tools: {} }, false, false, null],
+}, ['已选 0/2', '没有选中任何工具：保存后加载此服务器不会提供任何工具'])
 
 const staleMcpData = {
   ...rawData,
@@ -994,7 +1004,7 @@ const staleMcpData = {
 test('settings MCP: removed servers are separated and offer cleanup', SettingsCard, cardProps, {
   SettingsCard: [staleMcpData, false, null, 'mcp', null, null, false, false],
 }, [
-  '已移除的 MCP 服务器', 'ghost', '清理已移除服务器', '历史调用请求统计保留',
+  '已移除的 MCP 服务器', 'ghost', '清理已移除服务器', '历史统计保留',
   '受管 1 / 共 2',
 ], [], ['暂无服务器'])
 
@@ -1025,8 +1035,27 @@ test('session MCP card shows localized statuses and targets', ToolboxView, { t, 
   '已连接', '活跃会话 2',
   '已暂停：开启即可恢复使用。',
   '使用中 2 / 已加载 1 / 工具 3', '全局活跃会话 2',
-  '在本会话加载此服务器的选中工具', '在下次成功压缩后移除此服务器的工具',
+  '在本会话加载此服务器的选中工具', '在下次成功压缩后移除',
 ], null, ['connected', '消费者', '使用全局默认', '本会话单次加载上限'])
+
+const emptySelectionSessionData = {
+  ...sessionData,
+  mcpServers: [{
+    ...sessionData.mcpServers[0],
+    selected: [],
+    paused: false,
+    activeCount: 0,
+    loadedCount: 0,
+    session: null,
+  }],
+}
+test('session MCP card blocks loading a server with no selected tools and explains why', ToolboxView, { t, sessionId: 'session-1' }, {
+  ToolboxView: [emptySelectionSessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}, 'mcp'],
+}, [
+  'demo', '未加载', '使用中 0 / 已加载 0 / 工具 3',
+  '在本会话加载此服务器的选中工具（关闭后将在下次成功压缩时移除） | [off] | [disabled]',
+  '此服务器在 Toolbox 设置中没有选中任何工具，本会话无法加载它',
+], null, ['本会话加载此服务器的选中工具（关闭后将在下次成功压缩时移除） | [on]'])
 
 test('session MCP view ignores stale load-limit fields', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [{ ...sessionData, loadLimit: 9, loadLimitOverride: true }, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}, 'mcp'],
@@ -1059,16 +1088,16 @@ test('settings overview renders in English', SettingsCard, enCardProps, {
   SettingsCard: [rawData, false, null, 'overview', null, null, false, false],
 }, [
   'Tool management', 'Overview', 'Policy', 'Rules', 'MCP', 'Data', 'Tools', 'Total call requests', 'Last recount',
-  'Global defaults, preset tool matrices and overrides are under Policy',
+  'Policy holds defaults and preset overrides',
 ])
 
 test('PTC preset renders a binding matrix in English', SettingsCard, enCardProps, {
   SettingsCard: [ptcPresetData, false, null, 'presets', null, null, false, false],
-  PresetsTab: ['ptc', {}, '', false, false, null, 'name', {}],
+  PresetsTab: ['ptc', {}, '', false, false, null, 'name', {}, null, true],
   MenuSelect: [true],
 }, [
   'PTC', 'web_search', 'read', 'Apply to all live sessions',
-  'Minimal and chat are special presets', 'PTC-derived presets appear in the matrix like other presets',
+  'Minimal and chat are never managed', 'PTC-derived presets are managed only when the route supports in-history updates',
 ], null, ['PTC dynamic tools (experimental)'])
 
 test('settings policy has no separate PTC switch in English', SettingsCard, enCardProps, {

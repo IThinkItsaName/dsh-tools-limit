@@ -254,7 +254,7 @@ function writeStateWith (file, extra = {}) {
 }
 
 // A2. Built-in standard-specific default: plugin_manager is on-demand in
-// standard and resident in cordis; explicit preset overrides still win.
+// standard and resident in other presets; explicit preset overrides still win.
 {
   const stateFile = scratch('ts-defaults-plugin-manager.json')
   rmSync(stateFile, { force: true })
@@ -290,7 +290,7 @@ function writeStateWith (file, extra = {}) {
   world.created('PM_CORDIS')
   const cordisView = await world.view('PM_CORDIS')
   check(
-    'cordis/Creator keeps native plugin_manager resident by default',
+    'other presets keep native plugin_manager resident by default',
     world.toolOf(cordisView, 'plugin_manager')?.native === true &&
       world.toolOf(cordisView, 'plugin_manager')?.state === 'resident' &&
       !world.denyOf('PM_CORDIS').includes('plugin_manager'),
@@ -446,7 +446,8 @@ function writeStateWith (file, extra = {}) {
         timeline_pull: { state: 'resident' },
         web_fetch: 'off',
       },
-      cordis: { timeline_tasks: 'resident', timeline_reply: 'on-demand' },
+      legacy: { timeline_tasks: 'resident', timeline_reply: 'on-demand' },
+      cordis: { timeline_reply: 'off' },
     },
     sessions: {
       old: {
@@ -484,8 +485,9 @@ function writeStateWith (file, extra = {}) {
       !Object.hasOwn(state.presets.standard, 'timeline_pull') &&
       state.presets.standard.timeline_read === 'off' &&
       state.presets.standard.web_fetch === 'off' &&
-      !Object.hasOwn(state.presets.cordis, 'timeline_tasks') &&
-      state.presets.cordis.timeline_reply === 'on-demand',
+      !Object.hasOwn(state.presets.legacy, 'timeline_tasks') &&
+      state.presets.legacy.timeline_reply === 'on-demand' &&
+      !Object.hasOwn(state.presets, 'cordis'),
     JSON.stringify(state.presets),
   )
   check(
@@ -879,6 +881,56 @@ function writeStateWith (file, extra = {}) {
       s2?.tools?.run_code === undefined &&
       JSON.stringify(s2?.days) === '{}',
     JSON.stringify({ s1, s2 }),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// I4. A session MCP record with target "on" but an empty active list never
+//     exposed any tool (the server's selection list was empty when it was
+//     enabled). Loading such a state keeps it as "not loaded" so the session
+//     view cannot claim a load that never happened.
+{
+  const stateFile = scratch('ts-defaults-mcp-empty-selection.json')
+  writeFileSync(stateFile, JSON.stringify({
+    version: 13,
+    enabled: true,
+    dynamic: { default: true, presets: {} },
+    defaults: { unlisted: 'on-demand', allowModelState: false },
+    presets: {},
+    sessions: {
+      dead: {
+        mode: 'follow',
+        tools: {},
+        loaded: [],
+        compactCount: 0,
+        turnCount: 2,
+        allowModelState: false,
+        snapshot: { preset: 'standard', dynamic: true, policy: {}, unlisted: 'on-demand' },
+        appliedDeny: [],
+        knownTools: [],
+        mcp: {
+          comfy: { target: 'on', active: [], offApplied: false },
+          demo: { target: 'on', active: null, offApplied: false },
+        },
+      },
+    },
+    mcp: { servers: {} },
+    stats: { sessions: {} },
+    rules: { mode: 'suggest', n: 3, turnN: 0, minCalls: 5, windowDays: 7, idleDays: 30 },
+    recount: { onStart: false },
+  }))
+  const world = makeWorld(stateFile)
+  mod.apply(world.ctx, { stateFile })
+  await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+  const state = world.stateOf()
+  const dead = state.sessions?.dead?.mcp?.comfy
+  const all = state.sessions?.dead?.mcp?.demo
+  check(
+    'a target-on MCP record with no active tools normalizes to not loaded',
+    dead?.target === 'off' && dead?.offApplied === true &&
+      Array.isArray(dead?.active) && dead.active.length === 0 &&
+      all?.target === 'on' && all?.active === null,
+    JSON.stringify({ dead, all }),
   )
 }
 
@@ -2002,6 +2054,27 @@ function writeStateWith (file, extra = {}) {
   } finally {
     await world.dispose()
   }
+}
+
+// CUA tools are attributed to the 0.4.1-alpha.1 provider package.
+{
+  const stateFile = scratch('ts-defaults-cua-source.json')
+  rmSync(stateFile, { force: true })
+  const world = makeWorld(stateFile, [], {
+    defs: [{ name: 'cua_run_code', description: 'CUA program tool' }],
+    presetNatives: { standard: ['cua_run_code'] },
+  })
+  mod.apply(world.ctx, { stateFile })
+  world.createAgent('CUA_STD', 'standard')
+  world.created('CUA_STD')
+  const view = await world.view('CUA_STD')
+  const tool = world.toolOf(view, 'cua_run_code')
+  check(
+    'CUA tools attribute to @deepseek-ai/dsh-tool-cua',
+    tool?.source === '@deepseek-ai/dsh-tool-cua' && tool?.official === true,
+    JSON.stringify(tool),
+  )
+  await world.dispose()
 }
 
 const failed = results.filter(item => !item.pass)

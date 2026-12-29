@@ -46,6 +46,10 @@ PTC 系预设（如 `ptc`、运行时注册的 `ops-ptc` 等）会像其他预�
 
 PTC 内部的 binding 调用也会按实际工具名计入调用请求统计；根入口 `run_code` 只负责派发 binding，其自身请求不计入统计。宿主对仍在 PTC 队列里就被放弃的 sub-call 不写事件，插件无法计入这类调用。
 
+### 与 dsh-ops 协同
+
+当前作用域同时可见 `tools_manager` 与 dsh-ops 的发现入口（`ops_discover_tools`、`ops_discover_tool`、`ops_tool_info`、`ops_load_sdk` 之一）时，Toolbox 会在系统提示词的工具区加入一条简短说明：`tools_manager` 管理宿主、插件与 MCP 工具，dsh-ops 自己的 `ops_*` 能力由 dsh-ops 的发现入口负责。dsh-ops 未安装、被禁用、当前预设未暴露其发现入口，或 `tools_manager` 被隐藏时，这段提示不会出现。它只说明分工，不改变任何工具策略、权限或会话快照。
+
 ### 缓存安全与待生效
 
 新增和加载默认立即生效；移除默认等待下一次成功压缩。如果移除后的完整投影声明在同一工具系列、同一模型路由的本次进程生命周期内曾实际发出过，插件会自动改为立即应用；这只是 seen 启发式，不保证仍命中缓存。

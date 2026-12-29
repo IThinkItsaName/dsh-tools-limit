@@ -80,6 +80,22 @@ test('host DOM access is limited to the composer-hide CSS rule', () => {
   assert(source.split('data-conversation-region').length - 1 === 1, 'unexpected host composer selector')
 })
 
+test('session page uses the scrollport-migration layout instead of the removed overlay mark', () => {
+  assert(!source.includes('data-conversation-composer-overlay'), 'removed host overlay mark remains')
+  const page = source.split(/\r?\n/).find(line => line.startsWith('.dts-page {'))
+  assert(page !== undefined, 'page rule missing')
+  for (const decl of [
+    'flex: 1 1 0;',
+    'min-height: 0;',
+    'z-index: 1;',
+    'margin-block: 1px calc(-1 * var(--dsh-composer-height, 152px));',
+    'overflow-y: auto;',
+  ]) {
+    assert(page.includes(decl), 'page rule missing ' + decl)
+  }
+  assert(!page.includes('height: 100%'), 'page rule keeps the old height: 100%')
+})
+
 test('MCP draft survives a server refresh while it is dirty', () => {
   const server = {
     name: 'demo',
@@ -136,6 +152,17 @@ test('MCP draft comparison reports the expected save patch', () => {
     selected: null,
     tools: {},
   }).error === 'autoStop', 'autoStop above the host limit was accepted')
+})
+
+test('MCP auto-stop input reads the event value before scheduling the draft update', () => {
+  assert(
+    !/setDraft\(previous => \(\{[^}]*autoStop: event\.currentTarget\.value/.test(source),
+    'autoStop must not read event.currentTarget inside the state updater',
+  )
+  assert(
+    /const value = event\.currentTarget\.value[\s\S]{0,400}?setDraft\(previous => \(\{ \.\.\.previous, autoStop: value \}\)\)/.test(source),
+    'autoStop must capture the input value before setDraft',
+  )
 })
 
 test('every full-round shape opts out of the host superellipse', () => {

@@ -690,12 +690,21 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   createAgent('X', 'ptc')
   scopeEvents['agent/created']({ agent: agents.get('X') })
   const vx = await view('X')
-  check('special preset session is unmanaged', vx.managed === false && vx.dynamic === false && toolOf(vx, 'tools_manager')?.state === 'off', JSON.stringify({ managed: vx.managed, dynamic: vx.dynamic, manager: toolOf(vx, 'tools_manager')?.state }))
-  check('special preset keeps native tools resident', toolOf(vx, 'pwsh')?.state === 'resident' && toolOf(vx, 'read')?.state === 'resident' && denyOf('X').join(',') === 'tools_manager', JSON.stringify({ pwsh: toolOf(vx, 'pwsh')?.state, read: toolOf(vx, 'read')?.state, deny: denyOf('X') }))
+  check('a fresh PTC session applies its preset before its first route context', vx.managed === true && vx.dynamic === true && toolOf(vx, 'tools_manager')?.state === 'resident', JSON.stringify({ managed: vx.managed, dynamic: vx.dynamic, manager: toolOf(vx, 'tools_manager')?.state }))
+  check('a fresh PTC session keeps its native tools resident', toolOf(vx, 'pwsh')?.state === 'resident' && toolOf(vx, 'read')?.state === 'resident' && denyOf('X').length === 0, JSON.stringify({ pwsh: toolOf(vx, 'pwsh')?.state, read: toolOf(vx, 'read')?.state, deny: denyOf('X') }))
   check('PTC preset config can be cleared again', Object.keys(stateOf().presets.ptc ?? {}).length === 0, JSON.stringify(stateOf().presets.ptc))
 
   // Creation only schedules a save; persist it before inspecting the session row.
   await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+  // A route that turns out not to support in-history releases the provisional
+  // surface and returns the session to the unmanaged behavior exercised below.
+  const xAgent = agents.get('X')
+  xAgent.session.requestContext = () => ({})
+  xAgent.session.requestHeader = () => ({ tools: [] })
+  emit('session/event', 'X', { type: 'request/context', data: {} })
+  const xu = await view('X')
+  check('a PTC route without in-history releases the provisional surface', xu.managed === false && xu.dynamic === false && toolOf(xu, 'tools_manager')?.state === 'off', JSON.stringify({ managed: xu.managed, dynamic: xu.dynamic, manager: toolOf(xu, 'tools_manager')?.state }))
+  check('a released PTC session keeps native tools resident', toolOf(xu, 'pwsh')?.state === 'resident' && toolOf(xu, 'read')?.state === 'resident' && denyOf('X').join(',') === 'tools_manager', JSON.stringify({ pwsh: toolOf(xu, 'pwsh')?.state, read: toolOf(xu, 'read')?.state, deny: denyOf('X') }))
   const before = JSON.stringify(stateOf().sessions.X.tools ?? {})
   const applied = await invoke('/plugins/dsh-tools-limit/apply', { method: 'POST', body: { session: 'X', tools: { pwsh: 'off' } } })
   check('special preset apply is a no-op', toolOf(applied.body, 'pwsh')?.state === 'resident' && JSON.stringify(stateOf().sessions.X.tools ?? {}) === before && stateOf().sessions.X.mode !== 'custom', JSON.stringify({ state: toolOf(applied.body, 'pwsh')?.state, tools: stateOf().sessions.X.tools, mode: stateOf().sessions.X.mode }))
@@ -3362,9 +3371,9 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   const agent = createAgent(id, 'ptc')
   scopeEvents['agent/created']({ agent })
   check(
-    'PTC preset keeps bindings untouched until the route reports in-history',
-    !denyOf(id).includes('web_search') && !denyOf(id).includes('web_fetch')
-      && !denyOf(id).includes('run_code') && (await view(id)).managed === false,
+    'a fresh PTC session applies its preset before its first route context',
+    denyOf(id).includes('web_search') && denyOf(id).includes('web_fetch')
+      && !denyOf(id).includes('run_code') && (await view(id)).managed === true,
     JSON.stringify({ deny: denyOf(id), view: await view(id) }),
   )
   let context = { systemPromptUpdate: 'in-history' }

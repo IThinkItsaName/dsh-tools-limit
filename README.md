@@ -40,9 +40,9 @@ dsh plugin --profile <profile> add github:IThinkItsaName/dsh-tools-limit
 
 ### 智能体模式类预设（PTC）
 
-智能体模式类预设（PTC 系，如 `ptc`、运行时注册的 `ops-ptc` 等）会像其他预设一样出现在预设列表中，并显示 binding 矩阵；界面显示 DSH 0.4.1-alpha.2 的本地化模式名（智能体模式、传统模式、聊天模式、极简模式），并在括号中保留稳定的预设 id。PTC 不再有单独的实验开关：是否受管只取决于组合是否包含 PTC 根以及模型路由是否支持 `in-history`；路由满足条件时，这类预设与其他预设共用动态模式（全局默认或预设覆盖）和新会话快照。
+智能体模式类预设（PTC 系，如 `ptc`、运行时注册的 `ops-ptc` 等）会像其他预设一样出现在预设列表中，并显示 binding 矩阵；界面显示 DSH 0.4.1-alpha.2 的本地化模式名（智能体模式、传统模式、聊天模式、极简模式），并在括号中保留稳定的预设 id。PTC 不再有单独的实验开关：是否受管只取决于组合是否包含 PTC 根以及模型路由是否支持 `in-history`；为了让全新会话的首次请求就使用预设置，在 `request/context` 记录前会先按预设应用工具面（首次请求没有可失效的旧前缀），路由记录后只有 `in-history` 路由继续受管；路由满足条件时，这类预设与其他预设共用动态模式（全局默认或预设覆盖）和新会话快照。
 
-只有 Agent 的组合包含 PTC 根，且当前模型路由的 `request/context` 声明 `systemPromptUpdate: "in-history"` 时，PTC 会话才受管。`run_code` 是固定根入口：不出现在矩阵、`tools_manager` 列表或 deny 集合中。其余 binding 的 guidance / 受保护 / 不可管理状态沿用 Toolbox 规则，其余项可设为常驻、按需或禁用。新 PTC 会话会快照预设默认，已有 PTC 会话保持自己的快照。
+只有 Agent 的组合包含 PTC 根，且当前模型路由的 `request/context` 声明 `systemPromptUpdate: "in-history"` 时，PTC 会话才持续受管；全新 PTC 会话在首次请求、路由记录之前会先按预设应用一次工具面。`run_code` 是固定根入口：不出现在矩阵、`tools_manager` 列表或 deny 集合中。其余 binding 的 guidance / 受保护 / 不可管理状态沿用 Toolbox 规则，其余项可设为常驻、按需或禁用。新 PTC 会话会快照预设默认，已有 PTC 会话保持自己的快照。
 
 PTC 内部的 binding 调用也会按实际工具名计入调用请求统计；根入口 `run_code` 只负责派发 binding，其自身请求不计入统计。宿主对仍在 PTC 队列里就被放弃的 sub-call 不写事件，插件无法计入这类调用。
 
@@ -66,7 +66,7 @@ Toolbox 不接管 MCP 连接；连接、协议、instructions/resources 与 OAut
 
 ### 始终不参与管理的预设与 PTC 未纳管
 
-聊天模式（`chat`）与极简模式（`minimal`）始终不参与 Toolbox 管理：不读取预设/全局默认，不显示 `tools_manager`，规则也不生成建议。路由不支持 `in-history` 的智能体模式类（PTC）会话会显示只读的“未纳入管理”说明；预设本身仍可配置，供之后新建且路由满足条件的会话使用。
+聊天模式（`chat`）与极简模式（`minimal`）始终不参与 Toolbox 管理：不读取预设/全局默认，不显示 `tools_manager`，规则也不生成建议。路由不支持 `in-history` 的智能体模式类（PTC）会话会显示只读的“未纳入管理”说明；其首次请求前仍会先按预设应用工具面，`request/context` 记录到非 `in-history` 路由后再释放并解除管理。预设本身仍可配置，供之后新建且路由满足条件的会话使用。
 
 ### 状态与写入
 

@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness（DSH）中按预设和会话管理工具面。界面名称为「Toolbox」。工具可以设为常驻、按需加载或禁用；插件也能托管官方 MCP 服务器的工具默认状态与加载。
 
-默认策略：预设内工具常驻；`standard` 的 `plugin_manager` 默认按需；预设外工具跟随全局默认（全新安装为按需）；官方 Timeline 工具与 `dsh-live-compact` 的 `live_compact_context` 默认常驻；显式预设/会话覆盖优先。
+默认策略：预设内工具常驻；传统模式（`standard`）的 `plugin_manager` 默认按需；预设外工具跟随全局默认（全新安装为按需）；官方 Timeline 工具与 `dsh-live-compact` 的 `live_compact_context` 默认常驻；显式预设/会话覆盖优先。
 
 ## 兼容要求
 
@@ -25,10 +25,10 @@ dsh plugin --profile <profile> add github:IThinkItsaName/dsh-tools-limit
 
 ## 使用
 
-- **Toolbox 设置页**：在插件的设置卡或「设置 → 插件 → Toolbox」中打开，包含概览、策略、规则、MCP 和数据。设置卡顶部的「工具面管理」控制条可以暂停或恢复 Toolbox；它独立于宿主详情页的插件启停，暂停不会卸载插件。
+- **Toolbox 设置页**：在侧栏「插件」中选择 Toolbox，默认打开的「设置」标签即设置卡（「概览」标签显示本 README），包含概览、策略、规则、MCP 和数据。设置卡顶部的「工具面管理」控制条可以暂停或恢复 Toolbox；它独立于宿主详情页的插件启停，暂停不会卸载插件。
 - **会话顶部「工具管理」**：管理当前会话的工具面，包括待生效状态、建议和 MCP 服务器。
 
-详细手册见 [docs/details.md](https://github.com/IThinkItsaName/dsh-tools-limit/blob/main/docs/details.md)。
+详细手册见 [docs/details.md](./docs/details.md)。
 
 ### 默认值与现有会话
 
@@ -38,9 +38,9 @@ dsh plugin --profile <profile> add github:IThinkItsaName/dsh-tools-limit
 
 预设矩阵里的「应用到所有活动会话」会把你当前保存的预设覆盖写到每个活动会话可用的工具上：每个会话只接收它当前工具目录中实际存在且可管理的工具，不再按预设筛选。固定工具、其它预设专属工具和未管理会话不会被写入。
 
-### PTC 预设
+### 智能体模式类预设（PTC）
 
-PTC 系预设（如 `ptc`、运行时注册的 `ops-ptc` 等）会像其他预设一样出现在预设列表中，并显示 binding 矩阵。PTC 不再有单独的实验开关：是否受管只取决于组合是否包含 PTC 根以及模型路由是否支持 `in-history`；路由满足条件时，PTC 预设与其他预设共用动态模式（全局默认或预设覆盖）和新会话快照。
+智能体模式类预设（PTC 系，如 `ptc`、运行时注册的 `ops-ptc` 等）会像其他预设一样出现在预设列表中，并显示 binding 矩阵；界面显示 DSH 0.4.1-alpha.2 的本地化模式名（智能体模式、传统模式、聊天模式、极简模式），并在括号中保留稳定的预设 id。PTC 不再有单独的实验开关：是否受管只取决于组合是否包含 PTC 根以及模型路由是否支持 `in-history`；路由满足条件时，这类预设与其他预设共用动态模式（全局默认或预设覆盖）和新会话快照。
 
 只有 Agent 的组合包含 PTC 根，且当前模型路由的 `request/context` 声明 `systemPromptUpdate: "in-history"` 时，PTC 会话才受管。`run_code` 是固定根入口：不出现在矩阵、`tools_manager` 列表或 deny 集合中。其余 binding 的 guidance / 受保护 / 不可管理状态沿用 Toolbox 规则，其余项可设为常驻、按需或禁用。新 PTC 会话会快照预设默认，已有 PTC 会话保持自己的快照。
 
@@ -66,13 +66,13 @@ Toolbox 不接管 MCP 连接；连接、协议、instructions/resources 与 OAut
 
 ### 始终不参与管理的预设与 PTC 未纳管
 
-`chat` 与 `minimal` 始终不参与 Toolbox 管理：不读取预设/全局默认，不显示 `tools_manager`，规则也不生成建议。路由不支持 `in-history` 的 PTC 会话会显示只读的“未纳入管理”说明；PTC 预设本身仍可配置，供之后新建且路由满足条件的 PTC 会话使用。
+聊天模式（`chat`）与极简模式（`minimal`）始终不参与 Toolbox 管理：不读取预设/全局默认，不显示 `tools_manager`，规则也不生成建议。路由不支持 `in-history` 的智能体模式类（PTC）会话会显示只读的“未纳入管理”说明；预设本身仍可配置，供之后新建且路由满足条件的会话使用。
 
 ### 状态与写入
 
 状态按 profile 隔离在 `<DSH_HOME>/storages/dsh-tools-limit/<profile>/state.json`。写入使用锁与修订校验；若另一个 Host 已修改同一文件，本次不会覆盖对方，而是暂停写入并把本地状态另存为冲突副本。
 
-Agent 自身作用域提供的工具不受 `tools.restrict` 影响。Toolbox 会把这类工具标为「不可管理」并始终按常驻显示；当前官方 CUA 的 `cua_run_code` 属于这一类。
+Agent 自身作用域提供的工具不受 `tools.restrict` 影响。Toolbox 会把这类工具标为「不可管理」并始终按常驻显示；当前官方 CUA 的 `cua`（智能体模式）与 `cua_run_code`（传统模式）属于这一类。
 
 界面控件、图标引用与布局由插件自带，只使用宿主主题 token 和图标 sprite，不加载宿主 Client 包。MCP 自动停服使用的运行时兼容层会在插件卸载时先释放暂停租约，再恢复官方 manager 的原始方法；若仍有其它调用方持有暂停租约，兼容层会保留而不是清空这些租约。
 

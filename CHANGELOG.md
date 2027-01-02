@@ -2,6 +2,20 @@
 
 ## 未发布
 
+### 安全与稳定性
+
+- 修复 Toolbox 名称映射的原型污染与键碰撞：`__proto__`、`constructor` 等与 `Object.prototype` 同名的预设、MCP 服务器和工具名在 `/settings`、`/mcp-settings`、`/mcp-apply` 等接口被拒绝（400），读取持久化状态时丢弃这类键；MCP 配置读取改为只认自有属性，避免命中 `Object.prototype`。
+- 修复 MCP 自动停服在 MCP inventory 瞬时读取失败时把库存当成空的情况：失败时保留暂停句柄与空闲计时器，待 inventory 恢复可读后再按实际暂停状态核对，不再把自动停服暂停租约留在 manager 中直到重启。
+- 修复新会话在宿主首次记录 `agent-preset/selected` 前无法识别预设的问题：优先读取会话记录，缺失时使用宿主当前的实时组合（`agentPresets.composedPreset()`）；聊天模式与极简模式不再在首轮前短暂被纳入管理。
+
+- 规则值改为在 `/settings` 服务端校验并拒绝非法值（400），读取状态时把越界/缺省字段归一化为安全默认值；状态文件支持 UTF-8 BOM；损坏的 `snapshot`/`tools` 不再让会话视图抛错；宿主首轮记录同一预设时不再覆盖创建时快照；路由能力查询失败不再永久缓存 `null`。
+- MCP 兼容层 inventory 纳入官方 `list()` 保留实例，manager 替换或租约消失时释放旧句柄，release 超过 5 秒记录超时；重算实时叠加按事件 `seq` 去重；zstd 解压按字节帧拼接后统一 UTF-8 解码并设 512 MiB 输出上限。
+- 客户端写入序号生效：并发写只渲染最后一次响应，旧写不再覆盖界面；MCP 草稿仅在 inventory 成功读取时清理；暂停期间 `tools_manager` 的 `load`/`unload`/`set` 被拒绝；补全弹窗 `aria-describedby`/初始焦点、活动 tab 的 `aria-controls`、对象键自有属性判断与数值空串校验。
+- MCP 清理补齐残留：`/mcp-cleanup` 同时删除已移除服务器的会话 `tools`/`pendingUndo`/`appliedDeny` 与 `state.sources` 条目；取消托管删除各会话 `mcp.<server>` 记录；已连接但 0 工具的服务器在等待超时后清除旧 `knownTools` 并继续加载，不再误报 `server-tools-pending`；兼容层安装失败后下次读取 manager 会重试。
+- 写路由在状态未落盘时返回 409（修订冲突）或 503（写失败/写盘暂停），并带 `persistence`；recount 的瞬时写失败保留内存结果并定时重试。客户端把常见宿主错误映射为当前界面语言的提示，未识别的错误保留原文。
+- `tools_manager` 的 `load` / `unload` / `set` 在状态写盘暂停时直接拒绝；若写盘瞬时失败，保留内存中的会话变更并在结果中返回 `persistence`（`persisted: false`、`error`、`writesBlocked`、`lastWriteError`）与 `warning`，不再静默返回成功。
+- HTTP 写路由在状态写入已暂停时改为在执行前拒绝（修订冲突 409、写盘暂停/失败 503），不再先修改内存或应用到活动会话；首次保存时才发现冲突的请求仍会保留内存变更并返回 409，同时另存冲突副本。
+
 ### 默认策略
 
 - `dsh-live-compact` 的 `live_compact_context` 默认常驻：它位于预设外，而该插件的提示要求模型调用它；动态模式下不再被全局“预设外工具按需”默认隐藏。显式预设/会话覆盖仍然优先，会话视图与设置页基线显示为常驻。
@@ -30,6 +44,11 @@
 - 暂停状态不再整页锁死设置：默认策略、规则、重算设置与 MCP 残留清理仍可保存或执行；MCP 服务器配置与“应用到所有活动会话”等会立即影响活动会话的操作保持禁用，并配有相应说明。
 - 确认弹窗限制高度并让内容区滚动；长说明、长路径与长服务器名可换行。会话“重置为预设”改用预设图标与危险确认样式；“只看有调用”与行内显示的当前窗口调用数使用同一口径。
 - 文档同步：数据页与全局默认的说明、启动重算的旧描述、会话删除处理与 DSH 0.4 兼容备注。
+- 界面与文档对齐 DSH 0.4.1-alpha.2：预设下拉、会话页「预设 {preset}」与模式提示改用宿主当前的本地化名称（智能体模式 `ptc`、传统模式 `standard`、聊天模式 `chat`、极简模式 `minimal`；英文为 Agent Mode / Legacy mode / Chat mode / Minimal mode），并在括号中保留稳定的预设 id；自定义预设优先显示宿主提供的 `name`；DSH 关闭「传统模式」时仍保留 `standard` 并标注需在「设置 → 会话模式」中启用（宿主提供 `offered()` 时）；预设下拉保留宿主声明顺序。README 的入口说明改为侧栏「插件」→ Toolbox 详情页「设置」标签；`docs/details.md` 的运行基线升到 DSH 0.4.1-alpha.2 / Cordis 4.3.1-alpha.3，补充 id 与界面名称对照表及 CUA 工具名（智能体模式 `cua`、传统模式 `cua_run_code`）；`fixed.note` 的示例同步。
+
+### 来源分组
+
+- 设置页与会话页的「来源」排序改为 5 个大类：DSH 官方、DSH 官方实验性、第三方插件、MCP、未知来源。官方稳定工具合并为一组；官方实验性按 Bundle / 插件分组（组头「DSH 实验性 · <插件标题>」），第三方按 Bundle / 插件分组（组头为插件标题或包名），MCP 按服务器分组（组头「MCP · <server>」），没有可识别名称时分别退回包名 / 来源名 / 「MCP」；同类内的插件组与 MCP 服务器组按 Bundle 包名、来源包名或服务器名排序，组内按工具名排序，「统一设置」作用于每个组。组头文案与提示同步更新（`source.officialExperimentalGroup`、`source.thirdParty`、`source.mcpServerGroup`、`source.mcpHint` 等）。
 
 ### 统计口径
 
@@ -37,8 +56,13 @@
 - 修复 PTC 预设下内部 binding 调用（如 `read`、`web_search`、`pwsh`）从未计入调用统计的问题；实时统计、重算、按天趋势、规则建议和设置页汇总都使用同一口径。
 - 读取旧状态时清理历史 `run_code` 统计行与按天桶，升级后无需再次重算即可去掉旧根入口计数。
 
+### 工具来源识别
+
+- 修复多个插件同时包装 `tools.register` 时的来源误判（例如 `dsh-context` 0.103.0 与 Toolbox 同时监控注册）：来源归属仍以调用栈上的最近外部包名为主，但当自己的包装器之上还有一层外部包装时（检测 `service.register` 已不是自己的函数也不是原始 register），会跳过最外层的那一层包装包帧，取真正注册调用方的包名再写 `state.sources`；只有调用栈取不到来源时才回退到 Cordis 调用方（`cordis.caller` 或 Context 的 `fiber`）。此前按栈优先会把外层包装帧当成注册者，当前环境 45 个工具中有 42 个被误记为 `dsh-context`；自注册工具与原始服务提供者接收者的行为保持不变。
+
 ### DSH 0.4 兼容
 
+- 为 DSH 0.4.1-alpha.2 预核：MCP 暂停兼容层改用 `fiber.id` 判断根 fiber，不再读取已弃用的 `fiber.uid`（行为不变；Cordis 4.3.1-alpha.3 仍保留 `uid`，但它将在后续破坏性版本移除）。
 - 适配 DSH 0.4.1-alpha.1：内置 `cordis` 预设已移除，静态官方工具表把 `cua` / `cua_run_code` 的来源包改为 `@deepseek-ai/dsh-tool-cua`；读取旧状态时清理已移除 `cordis` 预设的旧预设/动态覆盖（自定义 `cordis` 预设从当前默认值开始）；同步更新相关注释与文档。
 - 会话页的 `conversation.view` 迁移到 DSH 0.4.0-alpha.2 起的滚动区新布局：移除宿主已不再读取的 `data-conversation-composer-overlay` 标记，改用升级指南给出的 `flex: 1 1 0` / `min-height: 0` / `z-index: 1` / `margin-block` 声明并保留自身滚动；隐藏宿主 composer 所用 `data-conversation-content` 与 `data-conversation-region="composer"` 属性在 0.4.0-rc.1 仍存在，本轮运行验证基线为 0.4.0-rc.1。
 - 修复 PTC 目录把“按 Agent 注册但未添加给该 Agent”的工具（如 office 技能加载前的 `document_*`、`exit_plan_mode`、`team_task_*`）误列为 binding 的问题：PTC 目录与预设矩阵改用 `tools.visible(scope)` 解析出的真实 binding 集合（Toolbox 自己隐藏的 binding 仍从缓存保留），这些条目不再以空描述出现在工具列表里，也不再写入会话 `knownTools` 与 deny 集合；没有 `visible()` 的旧宿主保留原来的 `names()` 回退。

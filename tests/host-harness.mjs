@@ -284,7 +284,12 @@ const services = {
     },
   },
   agentPresets: {
-    presetForSession: session => session?.preset ?? null,
+    // DSH records the preset when the first turn starts. Tests leave
+    // recordedPreset unset to exercise the pre-record window through the live
+    // composition, which is what the host falls back to when it records.
+    presetForSession: session => session?.recordedPreset ?? null,
+    composedPreset: ctx => scopePresetId(ctx),
+    offered: id => id !== 'legacy',
     acquireScope: async id => ({
       key: presetScope(id),
       [Symbol.asyncDispose]: async () => {},
@@ -632,6 +637,9 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   const ids = (overview.availablePresets ?? []).map(preset => preset.id)
   check('overview maps available presets including PTC', JSON.stringify(ids) === JSON.stringify(['standard', 'ptc', 'slow', 'legacy', 'only-name']), JSON.stringify(overview.availablePresets))
   check('overview reports only chat and minimal as excluded presets', JSON.stringify(overview.excludedPresets) === JSON.stringify(['chat', 'minimal']), JSON.stringify(overview.excludedPresets))
+  check('overview marks presets DSH does not currently offer', overview.availablePresets?.find(preset => preset.id === 'legacy')?.offered === false && overview.availablePresets?.find(preset => preset.id === 'standard')?.offered === true, JSON.stringify(overview.availablePresets?.map(preset => ({ id: preset.id, offered: preset.offered }))))
+  const viewA = await view('A')
+  check('session view keeps the preset id and exposes the host display name', viewA.preset === 'standard' && viewA.presetName === 'Standard', JSON.stringify({ preset: viewA.preset, presetName: viewA.presetName }))
   check('overview keeps preset metadata', overview.availablePresets?.find(preset => preset.id === 'standard')?.name === 'Standard' && overview.availablePresets?.find(preset => preset.id === 'legacy')?.default === true, JSON.stringify(overview.availablePresets))
   check('overview marks protected tools', toolOf(overview, 'tools_manager')?.protected === true && toolOf(overview, 'pwsh')?.protected === false && overview.tools?.every(entry => typeof entry.protected === 'boolean'), JSON.stringify(overview.tools?.map(entry => [entry.name, entry.protected])))
   check('overview marks official timeline tools as default resident', toolOf(overview, 'timeline_tree')?.residentByDefault === true && toolOf(overview, 'web_fetch')?.residentByDefault === false, JSON.stringify(overview.tools?.find(entry => entry.name === 'timeline_tree')))
@@ -707,6 +715,25 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     const vu = await view(id)
     check(`special preset ${preset} session is unmanaged`, vu.managed === false && toolOf(vu, 'tools_manager')?.state === 'off' && toolOf(vu, 'pwsh')?.state === 'resident', JSON.stringify({ managed: vu.managed, pwsh: toolOf(vu, 'pwsh')?.state, deny: denyOf(id) }))
   }
+}
+
+// 11b. A new session is classified by its live preset composition until the
+// host records agent-preset/selected at the first running turn.
+{
+  const id = 'PRE_RECORD_CHAT'
+  createAgent(id, 'chat')
+  scopeEvents['agent/created']({ agent: agents.get(id) })
+  const agent = agents.get(id)
+  const vu = await view(id)
+  check(
+    'a chat session is unmanaged before its preset is recorded',
+    services.agentPresets.presetForSession(agent.session) === null &&
+      services.agentPresets.composedPreset(agent.ctx) === 'chat' &&
+      vu.managed === false && toolOf(vu, 'pwsh')?.state === 'resident',
+    JSON.stringify({ managed: vu.managed, composed: services.agentPresets.composedPreset(agent.ctx), deny: denyOf(id) }),
+  )
+  agents.delete(id)
+  scopeEvents['agent/disposed']({ agent: { id } })
 }
 
 // 12. Preset-native tools default resident; outside tools use the unlisted default
@@ -950,6 +977,43 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     JSON.stringify(learned.provider_probe_tool),
   )
   rmSync(probeDir, { recursive: true, force: true })
+
+  // A second plugin that wraps service.register after Toolbox (the dsh-context
+  // pattern) must not steal attribution from the real third-party package.
+  // The wrapper runs above Toolbox's wrapper, so the stack walk must skip it.
+  const wrapperDir = scratch('source-wrapper')
+  mkdirSync(wrapperDir, { recursive: true })
+  writeFileSync(join(wrapperDir, 'package.json'), JSON.stringify({ name: 'dsh-source-wrapper', type: 'module' }))
+  writeFileSync(join(wrapperDir, 'index.mjs'), [
+    'export function monitor(service) {',
+    '  const register = service.register',
+    '  service.register = function (definition) {',
+    '    return Reflect.apply(register, this, [definition])',
+    '  }',
+    '}',
+    '',
+  ].join('\n'))
+  const nestedProbeDir = scratch('source-probe-nested')
+  mkdirSync(nestedProbeDir, { recursive: true })
+  writeFileSync(join(nestedProbeDir, 'package.json'), JSON.stringify({ name: 'dsh-source-probe-nested', type: 'module' }))
+  writeFileSync(join(nestedProbeDir, 'index.mjs'), 'export function contribute(service, definition) { service.register(definition) }\n')
+  const nestedService = { register () { return () => {} } }
+  if (typeof internalGet === 'function') {
+    const wrapped = internalGet({ fiber: { name: 'root' } }, 'tools', undefined, () => nestedService)
+    const wrapper = await import(pathToFileURL(join(wrapperDir, 'index.mjs')).href)
+    wrapper.monitor(wrapped)
+    const nestedProbe = await import(pathToFileURL(join(nestedProbeDir, 'index.mjs')).href)
+    nestedProbe.contribute(wrapped, { name: 'nested_wrapper_tool', description: 'probe' })
+  }
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+  const nestedLearned = stateOf().sources ?? {}
+  check(
+    'a later attribute wrapper does not replace the registering package',
+    nestedLearned.nested_wrapper_tool === 'dsh-source-probe-nested',
+    JSON.stringify(nestedLearned.nested_wrapper_tool),
+  )
+  rmSync(wrapperDir, { recursive: true, force: true })
+  rmSync(nestedProbeDir, { recursive: true, force: true })
 }
 
 // 13. Per-session model state-change permission (off by default)
@@ -1815,6 +1879,20 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
     JSON.stringify({ result: waited, session: stateOf().sessions.MCP_REASONS?.mcp?.alpha }),
   )
 
+  row().status = { state: 'connected', toolCount: alphaNames.length }
+  await invoke('/plugins/dsh-tools-limit/overview')
+  row().status = { state: 'connected', toolCount: 0 }
+  const staleKnown = await tm.execute({ action: 'load', servers: ['alpha'] }, exec)
+  check(
+    'a connected server with no tools loads instead of failing pending',
+    staleKnown.servers?.[0]?.status === 'loaded',
+    JSON.stringify({
+      result: staleKnown.servers?.[0],
+      knownTools: stateOf().mcp.servers.alpha?.knownTools,
+    }),
+  )
+  row().status = { state: 'connected', toolCount: alphaNames.length }
+
   const unknown = await tm.execute({ action: 'load', names: ['mcp__alpha__no_such_tool'] }, exec)
   check(
     'loading an unpublished MCP tool name returns a per-item reason',
@@ -2384,6 +2462,57 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   }
 }
 
+// 25b. A failed MCP inventory read is not an empty inventory: an existing
+// auto-stop pause stays owned by Toolbox and can still be released later.
+{
+  const realSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms === 60000 ? 30 : ms, ...args)
+  try {
+    for (const id of [...agents.keys()]) agents.delete(id)
+    await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+      method: 'POST',
+      body: { server: 'gamma', managed: true, autoStopMinutes: 0, autoLoad: false },
+    })
+    createAgent('MCP_INVENTORY_FAIL', 'standard')
+    scopeEvents['agent/created']({ agent: agents.get('MCP_INVENTORY_FAIL') })
+    await invoke('/plugins/dsh-tools-limit/mcp-apply', {
+      method: 'POST',
+      body: { session: 'MCP_INVENTORY_FAIL', server: 'gamma', target: 'on' },
+    })
+    await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+      method: 'POST',
+      body: { server: 'gamma', autoStopMinutes: 1 },
+    })
+    agents.delete('MCP_INVENTORY_FAIL')
+    scopeEvents['agent/disposed']({ agent: { id: 'MCP_INVENTORY_FAIL' } })
+    await new Promise(resolve => setTimeout(resolve, 200))
+    const paused = (await invoke('/plugins/dsh-tools-limit/overview')).body
+      .mcpServers?.find(server => server.name === 'gamma')
+    const originalInventory = mcpManagerStub.inventory
+    mcpManagerStub.inventory = () => { throw new Error('inventory read failed') }
+    try {
+      handlers['mcp-manager/status']?.('gamma', { state: 'disabled' })
+      await new Promise(resolve => setTimeout(resolve, 150))
+    } finally {
+      mcpManagerStub.inventory = originalInventory
+    }
+    await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+      method: 'POST',
+      body: { server: 'gamma', autoStopMinutes: 0 },
+    })
+    await new Promise(resolve => setTimeout(resolve, 200))
+    const released = (await invoke('/plugins/dsh-tools-limit/overview')).body
+      .mcpServers?.find(server => server.name === 'gamma')
+    check(
+      'a failed MCP inventory read keeps the pause lease releasable',
+      paused?.paused === true && released?.paused === false && released?.status?.state === 'connected',
+      JSON.stringify({ paused, released }),
+    )
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+  }
+}
+
 // 26. Search all includes fixed guidance/protected tools; loadable does not
 {
   createAgent('SEARCH', 'standard')
@@ -2641,6 +2770,28 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
       appliedGone,
     }),
   )
+  const policyGone = await invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: {
+      session: 'MCP_GONE',
+      tools: { [goneNames[0]]: 'off', [goneNames[1]]: 'on-demand' },
+      immediate: true,
+    },
+  })
+  const seededSession = stateOf().sessions.MCP_GONE
+  check(
+    'MCP session policy and undo fields exist before cleanup',
+    policyGone.status === 200 &&
+      seededSession?.tools?.[goneNames[0]] === 'off' &&
+      seededSession?.tools?.[goneNames[1]] === 'on-demand' &&
+      Array.isArray(seededSession.appliedDeny) &&
+      seededSession.appliedDeny.includes(goneNames[0]) &&
+      (seededSession.pendingUndo === undefined ||
+        (seededSession.pendingUndo !== null &&
+          typeof seededSession.pendingUndo === 'object' &&
+          goneNames.some(name => Object.hasOwn(seededSession.pendingUndo, name)))),
+    JSON.stringify({ status: policyGone.status, tools: seededSession?.tools, appliedDeny: seededSession?.appliedDeny, pendingUndo: seededSession?.pendingUndo }),
+  )
 
   const rowIndex = mcpRows.findIndex(row => row.name === 'gone')
   if (rowIndex >= 0) mcpRows.splice(rowIndex, 1)
@@ -2699,7 +2850,11 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
       Array.isArray(after.sessions.MCP_GONE?.loaded) &&
       after.sessions.MCP_GONE.loaded.every(name => !goneNames.includes(name)) &&
       Array.isArray(after.sessions.MCP_GONE?.knownTools) &&
-      after.sessions.MCP_GONE.knownTools.every(name => !goneNames.includes(name)),
+      after.sessions.MCP_GONE.knownTools.every(name => !goneNames.includes(name)) &&
+      goneNames.every(name => after.sessions.MCP_GONE?.tools === undefined || !Object.hasOwn(after.sessions.MCP_GONE.tools, name)) &&
+      goneNames.every(name => after.sessions.MCP_GONE?.pendingUndo === undefined || !Object.hasOwn(after.sessions.MCP_GONE.pendingUndo, name)) &&
+      (after.sessions.MCP_GONE?.appliedDeny === undefined ||
+        goneNames.every(name => !after.sessions.MCP_GONE.appliedDeny.includes(name))),
     JSON.stringify({
       response: cleaned,
       config: after.mcp?.servers,
@@ -3434,6 +3589,200 @@ scopeEvents['agent/created']({ agent: agents.get('A') })
   agents.delete(id)
   scopeEvents['agent/disposed']({ agent: { id } })
   defs.delete('ops_discover_tools')
+}
+
+// 31. Reserved object-prototype names are refused at Toolbox routes and never
+// materialize in persisted state maps.
+{
+  const beforeManaged = Object.prototype.managed
+  const reservedPreset = await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { preset: '__proto__', tools: { read: 'off' } },
+  })
+  const reservedDynamic = await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { dynamicPresets: JSON.parse('{"__proto__": true}') },
+  })
+  const reservedTool = await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { preset: 'standard', tools: JSON.parse('{"__proto__": "off"}') },
+  })
+  check(
+    'reserved preset and tool names are rejected before touching state',
+    reservedPreset.status === 400 && reservedDynamic.status === 400 && reservedTool.status === 400 &&
+      beforeManaged === undefined && Object.prototype.managed === undefined,
+    JSON.stringify({ preset: reservedPreset.status, dynamic: reservedDynamic.status, tool: reservedTool.status, managed: Object.prototype.managed }),
+  )
+  upsertMcpRow('__proto__', { enabled: true, toolLoading: 'eager', transport: 'stdio' })
+  const reservedServer = await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: '__proto__', managed: true },
+  })
+  const reservedMcpTool = await invoke('/plugins/dsh-tools-limit/mcp-settings', {
+    method: 'POST',
+    body: { server: 'gamma', tools: JSON.parse('{"__proto__": "off"}') },
+  })
+  const rowIndex = mcpRows.findIndex(row => row.name === '__proto__')
+  if (rowIndex >= 0) mcpRows.splice(rowIndex, 1)
+  check(
+    'reserved MCP server and tool names are rejected without polluting Object.prototype',
+    reservedServer.status === 400 && reservedMcpTool.status === 400 &&
+      Object.prototype.managed === undefined,
+    JSON.stringify({ server: reservedServer.status, tool: reservedMcpTool.status, managed: Object.prototype.managed }),
+  )
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { enabled: true } })
+  const state = stateOf()
+  const maps = [state.presets, state.dynamic?.presets, state.mcp?.servers, state.sources, state.suggestions]
+  check(
+    'reserved names never persist in state maps',
+    maps.every(map => map === undefined ||
+      !Object.hasOwn(map, '__proto__') && !Object.hasOwn(map, 'constructor') && !Object.hasOwn(map, 'toString')),
+    JSON.stringify({ presets: state.presets, servers: state.mcp?.servers }),
+  )
+}
+
+// 32. Rule values are validated on the server before any part of the settings
+// body is applied; the client's bounds match the persisted shape.
+{
+  const initial = stateOf().rules
+  const badMode = await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { rules: { mode: 'apply' } } })
+  const badDays = await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { rules: { windowDays: 1000000000000 } } })
+  const badCount = await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { rules: { minCalls: 0 } } })
+  const badTriggers = await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { rules: { n: 0, turnN: 0 } } })
+  check(
+    'invalid rules are rejected without mutating state',
+    badMode.status === 400 && badDays.status === 400 && badCount.status === 400 && badTriggers.status === 400 &&
+      JSON.stringify(stateOf().rules) === JSON.stringify(initial),
+    JSON.stringify({ statuses: [badMode.status, badDays.status, badCount.status, badTriggers.status], rules: stateOf().rules }),
+  )
+  const good = await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { rules: { mode: 'suggest', n: 2, turnN: 4, minCalls: 6, windowDays: 14, idleDays: 30 } },
+  })
+  check(
+    'valid rules patch is applied',
+    good.status === 200 && stateOf().rules.n === 2 && stateOf().rules.turnN === 4 && stateOf().rules.windowDays === 14,
+    JSON.stringify({ status: good.status, rules: stateOf().rules }),
+  )
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { rules: initial } })
+}
+
+// 33. A paused Toolbox refuses model-initiated tool-state changes but keeps
+// read-only discovery available.
+{
+  const id = 'PAUSED_TM'
+  const agent = createAgent(id, 'standard')
+  scopeEvents['agent/created']({ agent })
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { enabled: false } })
+  try {
+    const manager = [...defs.values()].find(def => def.name === 'tools_manager')
+    const pausedLoad = await manager.execute({ action: 'load', names: ['web_search'] }, { agent })
+    const pausedSet = await manager.execute({ action: 'set', tools: { pwsh: 'off' } }, { agent })
+    const pausedStatus = await manager.execute({ action: 'status' }, { agent })
+    check(
+      'paused Toolbox rejects tools_manager mutations but serves status',
+      pausedLoad.ok === false && pausedSet.ok === false && pausedStatus.ok === true &&
+        String(pausedLoad.error ?? '').includes('paused') &&
+        pausedStatus.tools.find(entry => entry.name === 'web_search')?.loaded !== true,
+      JSON.stringify({ load: pausedLoad, set: pausedSet, status: pausedStatus.ok }),
+    )
+  } finally {
+    await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { enabled: true } })
+    agents.delete(id)
+    scopeEvents['agent/disposed']({ agent: { id } })
+  }
+}
+
+// 34. The host re-emits agent-preset/selected when the first turn records the
+// already-composed preset. That duplicate must not replace the snapshot the
+// session captured when it was created.
+{
+  const id = 'SNAP_KEEP'
+  const agent = createAgent(id, 'standard')
+  scopeEvents['agent/created']({ agent })
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+  const before = JSON.stringify(stateOf().sessions[id]?.snapshot)
+  const previousUnlisted = stateOf().sessions[id]?.snapshot?.unlisted
+  agent.session.recordedPreset = 'standard'
+  await invoke('/plugins/dsh-tools-limit/settings', {
+    method: 'POST',
+    body: { unlisted: previousUnlisted === 'resident' ? 'on-demand' : 'resident' },
+  })
+  const handler = handlers['agent-preset/selected']
+  if (typeof handler === 'function') handler(id)
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+  const after = JSON.stringify(stateOf().sessions[id]?.snapshot)
+  check(
+    'a repeated first-turn preset event keeps the earlier snapshot',
+    typeof handler === 'function' && before === after,
+    JSON.stringify({ before, after }),
+  )
+  await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { unlisted: previousUnlisted } })
+  agents.delete(id)
+  scopeEvents['agent/disposed']({ agent: { id } })
+}
+
+// 35. tools_manager must not report a successful model-initiated change
+// without exposing a persistence failure, and must reject further mutations
+// while writes are paused by a foreign state-file change.
+{
+  const id = 'MODEL_SAVE'
+  const agent = createAgent(id, 'standard')
+  scopeEvents['agent/created']({ agent })
+  const manager = [...defs.values()].find(def => def.name === 'tools_manager')
+  writeFileSync(stateFile, JSON.stringify({ version: 13, enabled: true, recount: { onStart: false }, foreign: true }))
+  const first = await manager.execute({ action: 'load', names: ['web_search'] }, { agent })
+  check(
+    'tools_manager reports an unpersisted change with persistence metadata',
+    first.ok === true && first.persistence?.persisted === false && first.persistence?.writesBlocked === true &&
+      String(first.persistence?.error ?? '').includes('state file conflict') &&
+      String(first.warning ?? '').includes('state was not persisted'),
+    JSON.stringify(first),
+  )
+  const second = await manager.execute({ action: 'load', names: ['web_search'] }, { agent })
+  check(
+    'tools_manager rejects mutations while state writes are paused',
+    second.ok === false && String(second.error ?? '').includes('state file conflict') &&
+      second.persistence?.writesBlocked === true,
+    JSON.stringify(second),
+  )
+  const beforeSettings = await invoke('/plugins/dsh-tools-limit/overview')
+  const rejectedSettings = await invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: { enabled: false } })
+  const afterSettings = await invoke('/plugins/dsh-tools-limit/overview')
+  check(
+    'HTTP write routes reject before mutating state while writes are paused',
+    rejectedSettings.status === 409 && rejectedSettings.body?.ok === false &&
+      String(rejectedSettings.body?.error ?? '').includes('state file conflict') &&
+      rejectedSettings.body?.persistence?.writesBlocked === true &&
+      beforeSettings.body?.enabled === true && afterSettings.body?.enabled === true,
+    JSON.stringify({
+      status: rejectedSettings.status,
+      body: rejectedSettings.body,
+      beforeEnabled: beforeSettings.body?.enabled,
+      afterEnabled: afterSettings.body?.enabled,
+    }),
+  )
+  const beforeView = await view(id)
+  const rejectedApply = await invoke('/plugins/dsh-tools-limit/apply', {
+    method: 'POST',
+    body: { session: id, tools: { web_search: 'off' } },
+  })
+  const afterView = await view(id)
+  check(
+    'HTTP apply is rejected before mutating a session while writes are paused',
+    rejectedApply.status === 409 && rejectedApply.body?.ok === false &&
+      String(rejectedApply.body?.error ?? '').includes('state file conflict') &&
+      JSON.stringify(afterView?.tools ?? null) === JSON.stringify(beforeView?.tools ?? null) &&
+      afterView?.mode === beforeView?.mode,
+    JSON.stringify({
+      status: rejectedApply.status,
+      body: rejectedApply.body,
+      beforeMode: beforeView?.mode,
+      afterMode: afterView?.mode,
+    }),
+  )
+  agents.delete(id)
+  scopeEvents['agent/disposed']({ agent: { id } })
 }
 
 const failed = results.filter(item => !item.pass)

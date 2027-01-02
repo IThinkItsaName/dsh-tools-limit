@@ -361,6 +361,11 @@ const sessionData = {
   ],
 }
 const specialData = { ...sessionData, preset: 'ptc', managed: false, dynamic: false, pendingRemovals: [], suggestions: null }
+const customPresetSessionData = { ...sessionData, preset: 'ops-ptc', presetName: '运维助手' }
+const legacyOffData = {
+  ...rawData,
+  availablePresets: [{ id: 'standard', name: 'Legacy mode', offered: false }, { id: 'ptc' }],
+}
 const dynamicOffData = { ...sessionData, dynamic: false, pendingRemovals: [], suggestions: null, tools: sessionData.tools.map(tool => ({ ...tool, state: tool.state === 'off' ? 'off' : 'resident', loaded: false, pendingHide: false })) }
 const unmanageableSessionData = {
   ...sessionData,
@@ -391,6 +396,9 @@ const sourcePresetTools = [
   { name: 'zeta_official', description: '', guidance: false, protected: false, residentByDefault: false, official: true, experimental: false, source: '@deepseek-ai/dsh-tool-fs' },
   { name: 'vendor_a_tool', description: '', guidance: false, protected: false, residentByDefault: false, official: false, source: 'vendor-a' },
   { name: 'vendor_b_tool', description: '', guidance: false, protected: false, residentByDefault: false, official: false, source: 'vendor-b' },
+  { name: 'mcp__demo__echo', description: '', guidance: false, protected: false, residentByDefault: false, official: false, experimental: false, source: 'mcp:demo', mcpServer: 'demo' },
+  { name: 'mcp__demo__ping', description: '', guidance: false, protected: false, residentByDefault: false, official: false, experimental: false, source: 'mcp:demo', mcpServer: 'demo' },
+  { name: 'mcp__other__pong', description: '', guidance: false, protected: false, residentByDefault: false, official: false, experimental: false, source: 'mcp:other', mcpServer: 'other' },
   { name: 'mystery_tool', description: '', guidance: false, protected: false, residentByDefault: false, official: false, source: null },
 ]
 const sourcePresetData = {
@@ -423,6 +431,9 @@ const sourceSessionTools = [
   { name: 'alpha_official', description: '', guidance: false, protected: false, native: true, state: 'resident', loaded: false, dynamic: true, pendingHide: false, official: true, experimental: false, source: '@deepseek-ai/dsh-tool-web' },
   { name: 'beta_official', description: '', guidance: false, protected: false, native: true, state: 'on-demand', loaded: false, dynamic: true, pendingHide: false, official: true, experimental: false, source: '@deepseek-ai/dsh-tool-fs' },
   { name: 'vendor_tool', description: '', guidance: false, protected: false, native: false, state: 'resident', loaded: false, dynamic: true, pendingHide: false, official: false, source: 'vendor-x' },
+  { name: 'mcp__demo__echo', description: '', guidance: false, protected: false, native: false, state: 'resident', loaded: false, dynamic: true, pendingHide: false, official: false, experimental: false, source: 'mcp:demo', mcpServer: 'demo' },
+  { name: 'mcp__demo__ping', description: '', guidance: false, protected: false, native: false, state: 'resident', loaded: false, dynamic: true, pendingHide: false, official: false, experimental: false, source: 'mcp:demo', mcpServer: 'demo' },
+  { name: 'mcp__other__pong', description: '', guidance: false, protected: false, native: false, state: 'resident', loaded: false, dynamic: true, pendingHide: false, official: false, experimental: false, source: 'mcp:other', mcpServer: 'other' },
   { name: 'zeta_unknown', description: '', guidance: false, protected: false, native: false, state: 'resident', loaded: false, dynamic: true, pendingHide: false, official: false, source: null },
 ]
 const sourceSessionData = {
@@ -500,8 +511,16 @@ test('PTC preset renders a binding matrix like other presets', SettingsCard, car
   PresetsTab: ['ptc', {}, '', false, false, null, 'name', {}, null, true],
   MenuSelect: [true],
 }, [
-  '预设', 'PTC', 'web_search', 'read', '保存预设', '重置该预设', '应用到所有活动会话',
-  'minimal 与 chat 不参与管理', 'PTC 系预设仅在路由支持 in-history 更新时受管',
+  '预设', '智能体模式（ptc）', 'web_search', 'read', '保存预设', '重置该预设', '应用到所有活动会话',
+  '极简模式与聊天模式不参与管理', '智能体模式类预设（PTC 系）仅在路由支持 in-history 更新时受管',
+], null, ['PTC 动态工具（实验）'])
+
+test('settings preset menu labels built-in modes and marks a disabled Legacy mode', SettingsCard, cardProps, {
+  SettingsCard: [legacyOffData, false, null, 'presets', null, null, false, false],
+  PresetsTab: ['standard', {}, '', false, false, null, 'name', {}],
+  MenuSelect: [true],
+}, [
+  '预设', '传统模式（standard）', '需在 DSH「设置 → 会话模式」中启用', '智能体模式（ptc）',
 ], null, ['PTC 动态工具（实验）'])
 
 test('settings policy with no manageable presets keeps only defaults and the empty notice', SettingsCard, cardProps, {
@@ -509,7 +528,7 @@ test('settings policy with no manageable presets keeps only defaults and the emp
   PresetsTab: ['', {}, '', false, false, null, 'name', {}],
 }, [
   '全局默认',
-  '没有可管理的预设', 'minimal 与 chat 不参与管理', 'PTC 系预设仅在路由支持 in-history 更新时受管',
+  '没有可管理的预设', '极简模式与聊天模式不参与管理', '智能体模式类预设（PTC 系）仅在路由支持 in-history 更新时受管',
 ], null, ['此预设的动态模式', '保存预设', 'PTC 动态工具'])
 
 test('preset menu does not contain the old PTC sentinel option', SettingsCard, cardProps, {
@@ -521,7 +540,7 @@ test('preset menu does not contain the old PTC sentinel option', SettingsCard, c
 test('settings policy: preset title dropdown', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
   PresetsTab: ['cordis', {}, '', false, false, null, 'name', {}],
-}, ['预设', '此预设的动态模式', '跟随全局', 'cordis', '预设覆盖', 'minimal 与 chat 不参与管理'])
+}, ['预设', '此预设的动态模式', '跟随全局', 'cordis', '预设覆盖', '极简模式与聊天模式不参与管理'])
 
 test('settings policy: preset without overrides says no overrides', SettingsCard, cardProps, {
   SettingsCard: [rawData, false, null, 'presets', null, null, false, false],
@@ -561,8 +580,10 @@ test('settings policy: sort by source groups official tools', SettingsCard, card
   'DSH 官方', '统一设置', 'alpha_official', 'zeta_official',
   'vendor-a', '统一设置', 'vendor_a_tool',
   'vendor-b', '统一设置', 'vendor_b_tool',
+  'MCP · demo', '统一设置', 'mcp__demo__echo', 'mcp__demo__ping',
+  'MCP · other', '统一设置', 'mcp__other__pong',
   '未知来源', '统一设置', 'mystery_tool',
-])
+], ['DSH 官方', '统一设置', 'alpha_official', 'zeta_official', 'vendor-a', '统一设置', 'vendor_a_tool', 'vendor-b', '统一设置', 'vendor_b_tool', 'MCP · demo', '统一设置', 'mcp__demo__echo', 'mcp__demo__ping', 'MCP · other', '统一设置', 'mcp__other__pong', '未知来源', '统一设置', 'mystery_tool'])
 
 test('settings policy: mixed source group leaves uniform pills unselected', SettingsCard, cardProps, {
   SettingsCard: [sourcePresetMixedData, false, null, 'presets', null, null, false, false],
@@ -586,7 +607,7 @@ test('settings policy: official experimental plugins group separately', Settings
   'DSH 实验性 · @deepseek-ai/dsh-plugin-market', '统一设置', 'plugin_market',
   'DSH 实验性 · @deepseek-ai/dsh-timeline', '统一设置', 'timeline_tree',
   'vendor-a', '统一设置', 'vendor_tool',
-])
+], ['DSH 官方实验性', '第三方插件'])
 
 test('settings policy: bundle groups merge components and use plugin titles', SettingsCard, cardPropsResolved, {
   SettingsCard: [bundlePresetData, false, null, 'presets', null, null, false, false],
@@ -594,13 +615,16 @@ test('settings policy: bundle groups merge components and use plugin titles', Se
 }, [
   'DSH 官方', 'read',
   'DSH 实验性 · 持久终端', '3 个工具',
-  'DSH 实验性 · 时间线', 'timeline_tree',
-  'Vendor Bundle', 'vendor_a_tool', 'vendor_b_tool',
+  'terminal_close', 'terminal_open', 'user_terminal_list',
+  'DSH 实验性 · 时间线', '1 个工具', 'timeline_tree',
+  'Vendor Bundle', '2 个工具', 'vendor_a_tool', 'vendor_b_tool',
   '未知来源', 'mystery_tool',
 ], [
-  'DSH 官方', 'read', 'DSH 实验性 · 持久终端', '3 个工具',
-  'DSH 实验性 · 时间线', 'timeline_tree',
-  'Vendor Bundle', 'vendor_a_tool', 'vendor_b_tool',
+  'DSH 官方', 'read',
+  'DSH 实验性 · 持久终端', '3 个工具',
+  'terminal_close', 'terminal_open', 'user_terminal_list',
+  'DSH 实验性 · 时间线', '1 个工具', 'timeline_tree',
+  'Vendor Bundle', '2 个工具', 'vendor_a_tool', 'vendor_b_tool',
   '未知来源', 'mystery_tool',
 ], [
   '@deepseek-ai/dsh-terminal-panel', '@deepseek-ai/dsh-tool-terminal',
@@ -853,7 +877,11 @@ test('session dynamic off notice', ToolboxView, { t, sessionId: 'session-1' }, {
 
 test('session special preset read-only notice', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [specialData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
-}, ['未纳入管理', '此预设不参与工具管理', 'PTC 系预设需路由支持 in-history 更新'])
+}, ['未纳入管理', '此预设不参与工具管理', '智能体模式（ptc）', '智能体模式类预设（PTC 系）需路由支持 in-history 更新'])
+
+test('session header shows a custom preset display name and its id', ToolboxView, { t, sessionId: 'session-1' }, {
+  ToolboxView: [customPresetSessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
+}, ['预设 运维助手（ops-ptc）'])
 
 test('session loading state', ToolboxView, { t, sessionId: 'session-1' }, {
   ToolboxView: [null, true, null, '', 'all', false, false, {}, false, null, null, false, 'name', {}],
@@ -876,8 +904,10 @@ test('session sort by source groups official tools', ToolboxView, { t, sessionId
 }, [
   'DSH 官方', '统一设置', '○常驻', '○按需', '○禁用', 'alpha_official', 'beta_official',
   'vendor-x', '统一设置', '●常驻', 'vendor_tool',
+  'MCP · demo', '统一设置', '●常驻', 'mcp__demo__echo', 'mcp__demo__ping',
+  'MCP · other', '统一设置', '●常驻', 'mcp__other__pong',
   '未知来源', '统一设置', '●常驻', 'zeta_unknown',
-])
+], ['DSH 官方', '统一设置', '○常驻', '○按需', '○禁用', 'alpha_official', 'beta_official', 'vendor-x', '统一设置', '●常驻', 'vendor_tool', 'MCP · demo', '统一设置', '●常驻', 'mcp__demo__echo', 'mcp__demo__ping', 'MCP · other', '统一设置', '●常驻', 'mcp__other__pong', '未知来源', '统一设置', '●常驻', 'zeta_unknown'])
 
 test('session bundle groups merge component sources and use plugin titles', ToolboxView, { t, sessionId: 'session-1', resolveText: resolveZhText }, {
   ToolboxView: [bundleSessionData, false, null, '', 'all', false, false, {}, false, null, null, false, 'source', {}],
@@ -886,7 +916,8 @@ test('session bundle groups merge component sources and use plugin titles', Tool
   'DSH 实验性 · 持久终端', '2 个工具',
   'terminal_open', 'user_terminal_list',
 ], [
-  'DSH 官方', 'read', 'DSH 实验性 · 持久终端', '2 个工具',
+  'DSH 官方', 'read',
+  'DSH 实验性 · 持久终端', '2 个工具',
   'terminal_open', 'user_terminal_list',
 ], [
   '@deepseek-ai/dsh-terminal-panel', '@deepseek-ai/dsh-tool-terminal',
@@ -1096,8 +1127,8 @@ test('PTC preset renders a binding matrix in English', SettingsCard, enCardProps
   PresetsTab: ['ptc', {}, '', false, false, null, 'name', {}, null, true],
   MenuSelect: [true],
 }, [
-  'PTC', 'web_search', 'read', 'Apply to all live sessions',
-  'Minimal and chat are never managed', 'PTC-derived presets are managed only when the route supports in-history updates',
+  'Agent Mode (ptc)', 'web_search', 'read', 'Apply to all live sessions',
+  'Minimal mode and Chat mode are never managed', 'Agent Mode–based presets (PTC-derived) are managed only when the route supports in-history updates',
 ], null, ['PTC dynamic tools (experimental)'])
 
 test('settings policy has no separate PTC switch in English', SettingsCard, enCardProps, {

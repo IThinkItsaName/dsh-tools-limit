@@ -18,7 +18,7 @@ class FakeManager {
         get: () => ({ alpha: { transport: 'stdio', enabled: true } }),
       },
     }
-    this.ownerContext = { fiber: { state: 1, uid: 0 } }
+    this.ownerContext = { fiber: { state: 1, id: 0 } }
     this.stopped = false
     this.entriesValue = {
       alpha: { enabled: true, toolLoading: 'eager', transport: 'stdio' },
@@ -117,6 +117,17 @@ await test('installs on a manager without native pause', async () => {
   assert(typeof manager.inventory === 'function', 'inventory was not exposed')
   assert(manager.inventory()[0].name === 'alpha', 'inventory lost the server')
   assert(manager.instances.size === 0, 'install unexpectedly mounted the server')
+})
+
+await test('inventory keeps retained records that are no longer in entries', async () => {
+  const manager = new FakeManager()
+  installMcpPauseCompat(manager)
+  manager.instances.set('ghost', { entrySnapshot: { enabled: true }, failure: 'cleanup failed' })
+  const rows = manager.inventory()
+  const ghost = rows.find(row => row.name === 'ghost')
+  assert(rows.length === 2, 'inventory dropped or duplicated the retained record: ' + JSON.stringify(rows))
+  assert(ghost !== undefined, 'retained instance record is missing')
+  assert(ghost.configured === false && ghost.registered === false && ghost.enabled === false, 'retained record metadata is wrong: ' + JSON.stringify(ghost))
 })
 
 await test('pause unmounts and release remounts', async () => {

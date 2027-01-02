@@ -86,7 +86,8 @@ function makeWorld (stateFile, initialAgents = [], options = {}) {
   const services = {
     agents: { list: () => [...agents.values()], get: id => agents.get(id) },
     agentPresets: {
-      presetForSession: session => session?.preset ?? null,
+      presetForSession: session => session?.recordedPreset ?? null,
+      composedPreset: ctx => ctx?.__scopeKey?.__scopeParent?.__preset,
       acquireScope: async id => ({
         key: presetScope(id),
         [Symbol.asyncDispose]: async () => {},
@@ -1782,15 +1783,21 @@ function writeStateWith (file, extra = {}) {
   mkdirSync(sessionDir, { recursive: true })
   const frames = []
   let scannedCalls = 0
+  let scannedSeq = 0
+  let lastScannedTime = 0
   for (let frameIndex = 0; frameIndex < 600; frameIndex += 1) {
     const events = []
     for (let offset = 0; offset < 20; offset += 1) {
+      const time = 1000 + frameIndex * 20 + offset
       events.push({
         type: 'tool/call',
+        seq: scannedSeq,
         data: { name: 'scan_tool' },
-        time: 1000 + frameIndex * 20 + offset,
+        time,
       })
+      scannedSeq += 1
       scannedCalls += 1
+      lastScannedTime = time
     }
     frames.push(zlib.zstdCompressSync(Buffer.from(`${events.map(event => JSON.stringify(event)).join('\n')}\n`)))
   }
@@ -1812,7 +1819,14 @@ function writeStateWith (file, extra = {}) {
     if (winner.kind === 'timer') {
       world.emit('session/event', 'S-LIVE', {
         type: 'tool/call',
-        time: Date.now(),
+        seq: scannedSeq,
+        time: lastScannedTime,
+        data: { name: 'scan_tool' },
+      })
+      world.emit('session/event', 'S-LIVE', {
+        type: 'tool/call',
+        seq: scannedSeq + 1,
+        time: lastScannedTime,
         data: { name: 'live_tool' },
       })
     }
@@ -1824,10 +1838,10 @@ function writeStateWith (file, extra = {}) {
       JSON.stringify({ winner: winner.kind, ms: result.res?.body?.recount?.ms }),
     )
     check(
-      'live tool calls during a recount are merged into the final stats',
+      'live tool calls during a recount are merged by sequence even at the same millisecond',
       result.res?.body?.ok === true &&
-        result.res.body.recount.calls === scannedCalls + 1 &&
-        state.stats?.sessions?.['S-LIVE']?.tools?.scan_tool?.calls === scannedCalls &&
+        result.res.body.recount.calls === scannedCalls + 2 &&
+        state.stats?.sessions?.['S-LIVE']?.tools?.scan_tool?.calls === scannedCalls + 1 &&
         state.stats.sessions['S-LIVE']?.tools?.live_tool?.calls === 1,
       JSON.stringify({
         recount: result.res?.body?.recount,
@@ -2075,6 +2089,134 @@ function writeStateWith (file, extra = {}) {
     JSON.stringify(tool),
   )
   await world.dispose()
+}
+
+// Y. Reserved object-prototype keys in a persisted state are dropped instead
+// of becoming own entries or prototypes of Toolbox's name-keyed maps.
+{
+  const stateFile = scratch('ts-defaults-reserved-keys.json')
+  const reserved = JSON.parse('{"__proto__": {"managed": false, "read": "off"}, "constructor": {"managed": true}, "toString": {"managed": true}}')
+  writeStateWith(stateFile, {
+    presets: reserved,
+    dynamic: { default: true, presets: reserved },
+    mcp: { servers: reserved },
+    sessions: reserved,
+    stats: { sessions: reserved },
+    sources: reserved,
+    suggestions: reserved,
+  })
+  const world = makeWorld(stateFile)
+  const before = Object.prototype.managed
+  mod.apply(world.ctx, { stateFile })
+  try {
+    await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+    const state = world.stateOf()
+    const maps = [
+      state.presets,
+      state.dynamic?.presets,
+      state.mcp?.servers,
+      state.sessions,
+      state.stats?.sessions,
+      state.sources,
+      state.suggestions,
+    ]
+    check(
+      'persisted reserved names are dropped without polluting Object.prototype',
+      before === undefined && Object.prototype.managed === undefined &&
+        maps.every(map => map === undefined ||
+          ['__proto__', 'constructor', 'toString'].every(key => !Object.hasOwn(map, key))),
+      JSON.stringify({
+        managed: Object.prototype.managed,
+        presets: state.presets,
+        servers: state.mcp?.servers,
+        sessions: Object.keys(state.sessions ?? {}),
+      }),
+    )
+  } finally {
+    await world.dispose()
+  }
+}
+
+// Z. Persisted rule values outside the editable bounds are normalized on load
+// instead of making statistics views throw.
+{
+  const stateFile = scratch('ts-defaults-rules.json')
+  writeStateWith(stateFile, {
+    rules: { mode: 'bogus', n: -1, turnN: 'many', minCalls: 0, windowDays: 1000000000000, idleDays: null },
+  })
+  const world = makeWorld(stateFile)
+  mod.apply(world.ctx, { stateFile })
+  try {
+    const overview = await world.invoke('/plugins/dsh-tools-limit/overview')
+    await world.invoke('/plugins/dsh-tools-limit/settings', { method: 'POST', body: {} })
+    const rules = world.stateOf().rules
+    check(
+      'persisted invalid rules are normalized to safe defaults',
+      overview.status === 200 && JSON.stringify(overview.body?.rules) === JSON.stringify(rules) &&
+        rules.mode === 'suggest' && rules.n === 3 && rules.turnN === 0 &&
+        rules.minCalls === 5 && rules.windowDays === 7 && rules.idleDays === 30,
+      JSON.stringify({ status: overview.status, rules }),
+    )
+  } finally {
+    await world.dispose()
+  }
+}
+
+// Z2. A UTF-8 BOM prefix is accepted instead of being treated as corrupt JSON.
+{
+  const stateFile = scratch('ts-defaults-bom.json')
+  writeFileSync(stateFile, '\uFEFF' + JSON.stringify({
+    version: 13,
+    enabled: true,
+    rules: { mode: 'off', n: 3, turnN: 0, minCalls: 5, windowDays: 7, idleDays: 30 },
+    sessions: {},
+    stats: { sessions: {} },
+  }))
+  const world = makeWorld(stateFile)
+  mod.apply(world.ctx, { stateFile })
+  try {
+    const overview = await world.invoke('/plugins/dsh-tools-limit/overview')
+    check(
+      'a state file with a UTF-8 BOM loads normally',
+      overview.status === 200 && overview.body?.ok === true && overview.body?.enabled === true &&
+        overview.body?.rules?.mode === 'off',
+      JSON.stringify({ status: overview.status, body: overview.body?.rules }),
+    )
+  } finally {
+    await world.dispose()
+  }
+}
+
+// Z3. A stored custom snapshot without a policy map must not crash a view.
+{
+  const stateFile = scratch('ts-defaults-bad-snapshot.json')
+  writeStateWith(stateFile, {
+    sessions: {
+      BAD: {
+        mode: 'custom',
+        tools: null,
+        snapshot: { preset: 'standard', dynamic: true, unlisted: 'resident' },
+        mcp: {},
+        allowModelState: false,
+        turnCount: 0,
+      },
+    },
+    stats: { sessions: {} },
+  })
+  const world = makeWorld(stateFile, [['BAD', 'standard']])
+  mod.apply(world.ctx, { stateFile })
+  try {
+    const response = await world.invoke('/plugins/dsh-tools-limit/state.json', {
+      url: '/plugins/dsh-tools-limit/state.json?session=BAD',
+    })
+    check(
+      'a malformed stored snapshot does not crash a session view',
+      response.status === 200 && response.body?.ok === true,
+      JSON.stringify({ status: response.status, body: response.body?.error }),
+    )
+  } finally {
+    await world.dispose()
+  }
 }
 
 const failed = results.filter(item => !item.pass)

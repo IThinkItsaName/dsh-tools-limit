@@ -152,6 +152,13 @@ test('MCP draft comparison reports the expected save patch', () => {
     selected: null,
     tools: {},
   }).error === 'autoStop', 'autoStop above the host limit was accepted')
+  assert(testing.mcpServerPatch(server, {
+    managed: false,
+    autoLoad: false,
+    autoStop: '',
+    selected: null,
+    tools: {},
+  }).error === 'autoStop', 'empty autoStop was silently saved as zero')
 })
 
 test('MCP auto-stop input reads the event value before scheduling the draft update', () => {
@@ -191,7 +198,7 @@ test('a read refresh does not invalidate an in-flight write', () => {
   assert(gate.isWriteCurrent(write.id), 'refresh invalidated the in-flight write')
   assert(gate.isCurrent(refresh.id), 'refresh read is not current')
   const nextWrite = gate.beginWrite()
-  assert(gate.isWriteCurrent(write.id), 'a newer write dropped the first write')
+  assert(!gate.isWriteCurrent(write.id), 'a newer write left the first write current')
   assert(gate.isWriteCurrent(nextWrite.id), 'newer write is not current')
   assert(!gate.isCurrent(refresh.id), 'write did not invalidate the refresh read')
   gate.dispose()
@@ -253,6 +260,8 @@ test('preset reset clears historical overrides outside the current catalog', () 
   assert(tools.removed_tool === null, 'historical override for an uninstalled tool was not reset')
   assert(!Object.hasOwn(tools, '__proto__'), 'unsafe historical key was not skipped')
   assert(Object.getPrototypeOf(tools) === Object.prototype, 'reset payload changed its prototype')
+  assert(!Object.hasOwn(tools, 'toString'), 'Object.prototype name was treated as a tool')
+  assert(!Object.hasOwn(tools, 'hasOwnProperty'), 'Object.prototype helper was treated as a tool')
   assert(
     JSON.stringify(testing.resetPresetTools([], { removed_tool: 'resident' })) === '{"removed_tool":null}',
     'empty catalog did not produce the historical reset payload',
@@ -276,7 +285,59 @@ test('MCP drafts are pruned only for servers that no longer have a card', () => 
   const before = cache.mcp.size
   assert(testing.pruneMcpDrafts([{ name: 'keep' }], false) === false, 'unavailable manager pruned drafts')
   assert(cache.mcp.size === before, 'unavailable manager changed the draft cache')
+  assert(testing.pruneMcpDrafts([{ name: 'keep' }], true, false) === false, 'unavailable inventory pruned drafts')
+  assert(cache.mcp.size === before, 'unavailable inventory changed the draft cache')
   cache.mcp.clear()
+})
+
+test('preset labels use the current DSH mode names and keep the stable id', () => {
+  const dict = {
+    'preset.name.ptc': '智能体模式',
+    'preset.name.standard': '传统模式',
+    'preset.name.chat': '聊天模式',
+    'preset.name.minimal': '极简模式',
+    'preset.withId': '{name}（{id}）',
+    'preset.notOffered': '{label} · 需在 DSH「设置 → 会话模式」中启用',
+  }
+  const t = (key, vars) => {
+    let text = dict[key] ?? key
+    for (const [name, value] of Object.entries(vars ?? {})) text = text.split('{' + name + '}').join(String(value))
+    return text
+  }
+  assert(testing.presetLabelOf('ptc', t) === '智能体模式（ptc）', 'Agent Mode label')
+  assert(testing.presetLabelOf({ id: 'standard' }, t) === '传统模式（standard）', 'Legacy mode label')
+  assert(testing.presetLabelOf({ id: 'standard', offered: false }, t).endsWith('需在 DSH「设置 → 会话模式」中启用'), 'disabled Legacy annotation')
+  assert(testing.presetLabelOf({ id: 'ops-ptc', name: '运维助手' }, t) === '运维助手（ops-ptc）', 'custom preset name')
+  assert(testing.presetLabelOf({ id: 'ops-ptc' }, t) === 'ops-ptc', 'custom preset id fallback')
+  assert(testing.presetLabelOf({ id: 'ops-ptc', name: 'ops-ptc' }, t) === 'ops-ptc', 'same custom name and id')
+  assert(testing.presetLabelOf('', t) === '—', 'missing preset label')
+})
+
+test('preset menu keeps the host order and appends stale overrides', () => {
+  const ids = testing.pickPresetIds({
+    availablePresets: [{ id: 'ptc' }, { id: 'standard' }, { id: 'chat' }, { id: 'minimal' }, { id: 'zeta' }],
+    excludedPresets: ['chat', 'minimal'],
+    presets: { standard: {}, alpha: {} },
+    dynamic: { presets: { beta: {} } },
+  })
+  assert(
+    JSON.stringify(ids) === JSON.stringify(['ptc', 'standard', 'zeta', 'alpha', 'beta']),
+    'unexpected preset order: ' + JSON.stringify(ids),
+  )
+})
+
+test('host errors are mapped to localized messages with fallback', () => {
+  const t = (key, vars) => {
+    if (key === 'error.stateWriteFailed') return '状态写入失败：' + (vars?.error ?? '')
+    if (key === 'error.mcpServerNotManaged') return 'MCP 服务器「' + (vars?.server ?? '') + '」未由 Toolbox 托管'
+    if (key === 'mcp.pauseUnavailable') return '宿主未提供 MCP 暂停 API'
+    return key
+  }
+  assert(testing.describeError(t, 'state write failed: disk full') === '状态写入失败：disk full', 'state write error')
+  assert(testing.describeError(t, 'MCP server "demo" is not managed by Toolbox') === 'MCP 服务器「demo」未由 Toolbox 托管', 'MCP server error')
+  assert(testing.describeError(t, 'auto-stop needs the host MCP pause API; the current host does not provide it') === '宿主未提供 MCP 暂停 API', 'MCP pause error')
+  assert(testing.describeError(t, 'HTTP 503') === 'error.httpStatus', 'HTTP fallback error')
+  assert(testing.describeError(t, 'some other host error') === 'some other host error', 'unknown error should stay verbatim')
 })
 
 test('plugin lifecycle owns the beforeunload listener', () => {

@@ -70,7 +70,8 @@ function makeWorld ({ profile, stateFile, services: extraServices = {} } = {}) {
   const services = {
     agents: { list: () => [...agents.values()], get: id => agents.get(id) },
     agentPresets: {
-      presetForSession: session => session?.preset ?? null,
+      presetForSession: session => session?.recordedPreset ?? null,
+      composedPreset: () => undefined,
       acquireScope: async id => ({ key: { id }, [Symbol.asyncDispose]: async () => {} }),
       list: async () => [],
     },
@@ -237,6 +238,15 @@ await test('zstd frames are delimited by headers even when payloads contain the 
   assert(decoded.text.includes('"name":"read"') && decoded.text.includes('"name":"write"'), 'frame content was lost')
   assert(decodeZstdFrames(frames.subarray(0, frames.length - 2)).ok === false, 'truncated frame was accepted')
   assert(decodeZstdFrames(Buffer.concat([frames, Buffer.from('junk')])).ok === false, 'trailing garbage was accepted')
+  const split = Buffer.from('中\n', 'utf8')
+  const multiByte = Buffer.concat([
+    rawZstdFrame(split.subarray(0, 2)),
+    rawZstdFrame(split.subarray(2)),
+  ])
+  const joined = decodeZstdFrames(multiByte)
+  assert(joined.ok === true && joined.text === '中\n', 'multi-byte UTF-8 split across frames was corrupted: ' + JSON.stringify(joined))
+  const limited = decodeZstdFrames(multiByte, { maxOutputBytes: 2 })
+  assert(limited.ok === false && /exceeds/.test(limited.error), 'zstd output cap was not enforced: ' + JSON.stringify(limited))
 })
 
 await test('recount preserves previous statistics when the session listing fails', async () => {
@@ -937,7 +947,8 @@ await test('content changes reject unsafe state writes and pause persistence', a
     const response = await world.invoke('/plugins/dsh-tools-limit/settings', {
       method: 'POST', body: { enabled: true },
     })
-    assert(response.status === 200, 'settings request failed unexpectedly')
+    assert(response.status === 409, 'conflict was not reported to the caller: ' + JSON.stringify(response))
+    assert(String(response.body?.error ?? '').includes('state file conflict'), 'conflict error text missing')
     assert(readFileSync(stateFile, 'utf8') === external, 'foreign state was overwritten')
     const overview = await world.invoke('/plugins/dsh-tools-limit/overview')
     assert(overview.status === 200 && overview.body.persistence.writesBlocked === true, 'write pause was not exposed')
